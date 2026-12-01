@@ -27,3 +27,22 @@ PROJECTS = [
     {"name": "阻抗工具", "keys": ["阻抗", "波阻抗", "rl"], "url": "https://wzhuaboy.github.io/RL-zukangjisuan/"},
     {"name": "心脉测试", "keys": ["心脉", "xinmai"], "url": "https://wzhuaboy.github.io/museai/xinmai/"},
 ]
+
+# 自动读取项目清单：机器人定时从小站 projects.json 拉取，改清单不用重启。
+# 小站 projects.json 由网站管理页维护；机器人只认有网址的项目（没网址的“即将上架”不回）。
+PROJECTS_URL = "https://cdn.jsdelivr.net/gh/Wzhuaboy/museai@main/website/projects.json"
+# 多久刷新一次（秒），默认 10 分钟
+PROJECTS_REFRESH_SECONDS = 600
+
+# 小站 projects.json 里没有的项目（机器人专属），放这里
+EXTRA_PROJECTS = [
+    {"name": "阻抗工具", "keys": ["阻抗", "波阻抗", "rl"], "url": "https://wzhuaboy.github.io/RL-zukangjisuan/"},
+    {"name": "心脉测试", "keys": ["心脉", "xinmai"], "url": "https://wzhuaboy.github.io/museai/xinmai/"},
+]
+
+# 给 projects.json 里的项目补别名（按 id），因为它只有名字和 id，没有别名
+EXTRA_KEYS = {
+    "biaozhunchaxin": ["断路器"],
+    "ledger": ["记账", "手账"],
+    "zhua": ["短链"],
+}
