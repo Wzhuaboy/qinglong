@@ -44,6 +44,16 @@ async def _fetch_once():
         return _from_projects_json(r.json())
 
 
+_EXTRA_NAMES = {p["name"] for p in EXTRA_PROJECTS}
+
+
+def _upstream_count(projects):
+    """上游有效项目数：不含 EXTRA 兜底项。
+    EXTRA 项是固定追加的，不能拿它当“清单没空”的证据，
+    否则空守卫永远触发不了（M1）。"""
+    return sum(1 for p in projects if p["name"] not in _EXTRA_NAMES)
+
+
 async def refresh_once():
     global _current
     try:
@@ -51,8 +61,25 @@ async def refresh_once():
     except Exception as e:
         print("projects refresh failed:", repr(e), flush=True)
         return False
-    if not new:
-        print("projects refresh: empty list, keep old", flush=True)
+    new_upstream = _upstream_count(new)
+    old_upstream = _upstream_count(_current)
+    if new_upstream == 0:
+        print(
+            "projects refresh: no valid upstream projects, keep old ("
+            + str(len(_current))
+            + " projects)",
+            flush=True,
+        )
+        return False
+    if old_upstream > 0 and new_upstream < old_upstream / 2:
+        print(
+            "projects refresh: upstream shrank "
+            + str(old_upstream)
+            + " -> "
+            + str(new_upstream)
+            + ", refuse to replace, keep old",
+            flush=True,
+        )
         return False
     _current = new
     print("projects refreshed: " + str(len(new)) + " projects", flush=True)

@@ -32,15 +32,34 @@ async def get_access_token():
     return _token
 
 
+def invalidate_token():
+    """清掉缓存的 token，下次取 token 时重新向平台申请。401 后调用（M2）。"""
+    global _token, _token_expire_at
+    _token = ""
+    _token_expire_at = 0.0
+
+
 async def get_gateway_url():
-    """取 WebSocket 网关地址。"""
+    """取 WebSocket 网关地址。401 时清 token 缓存、重取一次再试（M2）。"""
     token = await get_access_token()
     async with httpx.AsyncClient(timeout=15) as client:
         r = await client.get(
             API_BASE + "/gateway",
             headers={"Authorization": "QQBot " + token},
         )
-        r.raise_for_status()
+        try:
+            r.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 401:
+                raise
+            print("qq gateway 401: token invalid, refresh and retry once", flush=True)
+            invalidate_token()
+            token = await get_access_token()
+            r = await client.get(
+                API_BASE + "/gateway",
+                headers={"Authorization": "QQBot " + token},
+            )
+            r.raise_for_status()
         return r.json()["url"]
 
 
@@ -49,6 +68,7 @@ def _split(text, limit=450):
 
 
 async def _post(url, body):
+    """发一次 POST。401 说明缓存的 token 已失效：清缓存、重取一次、只重试一次（M2）。"""
     token = await get_access_token()
     async with httpx.AsyncClient(timeout=15) as client:
         r = await client.post(
@@ -56,7 +76,20 @@ async def _post(url, body):
             headers={"Authorization": "QQBot " + token},
             json=body,
         )
-        r.raise_for_status()
+        try:
+            r.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 401:
+                raise
+            print("qq api 401: token invalid, refresh and retry once", flush=True)
+            invalidate_token()
+            token = await get_access_token()
+            r = await client.post(
+                url,
+                headers={"Authorization": "QQBot " + token},
+                json=body,
+            )
+            r.raise_for_status()
         return r.json()
 
 
