@@ -24,6 +24,7 @@ ql repo https://github.com/Wzhuaboy/qinglong.git "" "" "" "main"
 - `shunfeng/` — 顺丰快递积分任务（Cookie 版），`main.py` 文件日 2026-02-12。账号走 `config/token.json`（只放 `.example` 模板，不放真实配置）。
 - `shunfeng-suyun/` — 顺丰速运（协议版），文件日 2026-07-31。环境变量：`YYB_SERVER`。
 - `byd/` — 比亚迪小程序批量签到，文件日 2026-10-13。账号走 `data/byd_accounts.json`（只放 `.example` 模板，不放真实配置）。
+- `meituan/` — 美团视频中心，只跑视频中心金币，循环到今日上限。环境变量：`MT_TOKEN` / `MT_USER_ID` / `MT_UUID` / `MT_PROXY`，或多账号 `MT_ACCOUNTS`（每行 `备注|token|uid|uuid|代理`）。
 
 ## 规矩
 
