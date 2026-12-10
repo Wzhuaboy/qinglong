@@ -1,40 +1,3 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-美团视频中心 · 青龙面板版 —— 只跑视频中心金币，循环到今日上限
-================================================================
-
-来源：从「美团视频中心.exe」（PyInstaller 打包）里静态解析出的 video_core.py，
-按字节码 1:1 还原，改成青龙面板可跑的单文件脚本。GUI（video_gui.py）只是
-tkinter 界面，核心逻辑全在这里。不含授权/卡密模块，不含自动更新。
-
-流程：登录 → 查余额 → 循环 rollAdd 产币 → 每 12 次收一次账 →
-  服务端说「今日上限」/ 连续 3 次被要求暂停 / 连续 30 次没产出 / 满 5000 次 /
-  满 180 分钟 → 收尾入账 → 汇总推送。
-
-环境变量（账号，二选一）
-------------------------
-  单账号：MT_TOKEN / MT_USER_ID / MT_UUID / MT_PROXY（代理可空）
-  多账号：MT_ACCOUNTS，每行一个，格式 备注|token|uid|uuid|代理
-    填了多账号就以多账号为准，单账号会被忽略。
-  token 获取：抓包任意美团请求，请求头里的 token 字段；
-    或把 https://passport.meituan.com/useraccount/ilogin 发到微信打开登录，
-    登录后点右上角复制链接，链接里含 token / userid / uuid。
-
-环境变量（推送，可选）
-----------------------
-  青龙自带通知优先（import notify）。备选：企业微信机器人
-  WECOM_WEBHOOK 或 QYWX_KEY（webhook 完整地址或只填 key）。
-
-青龙面板
---------
-  依赖：requests（面板「依赖管理 → Python」里装，一般已有）。
-  任务命令：task Wzhuaboy_qinglong_main/meituan/美团视频中心.py
-  定时建议：每天 1 次即可（金币有日上限，跑满就停），如 30 8 * * *。
-  账号/凭证只放青龙环境变量，绝不写进仓库。
-
-依赖：requests
-"""
 from __future__ import annotations
 
 import json
@@ -99,7 +62,6 @@ def err(msg):
 
 
 def send_notify(content):
-    """青龙自带通知优先，备选企业微信机器人。"""
     log('\n' + '=' * 46)
     log(content)
     log('=' * 46)
@@ -312,7 +274,6 @@ def _to_int(x, default=0):
 
 
 def receive(v):
-    """把累积金币入账，返回本次入账数。"""
     r = v.post('/video/resource/rollAdd/receiveReward', {})
     if v.code(r) in (0, 200):
         num = _to_int((r.get('data') or {}).get('rewardNum'))
@@ -324,7 +285,6 @@ def receive(v):
 
 
 def video_loop(ac, every=12, max_rolls=5000, max_minutes=180):
-    """只跑滚动产币：一直滚，直到服务端说今日上限 / 用户点停止 / 连续无产出。"""
     reset_stop()
     log('—— 视频中心 · 循环刷金币 ——')
     v = Video(ac)
