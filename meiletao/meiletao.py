@@ -113,12 +113,12 @@ class MltApi:
         return data if isinstance(data, dict) else {}
 
 
-def build_event(uid, kind, decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started_ms, with_network):
+def build_event(uid, kind, decision_id, slot, ad_type, scene, page_code, ecpm, load_id, started_ms, with_network):
     now_ms = int(time.time() * 1000)
     raw = {
-        "host_ad_type": host_ad_type,
+        "host_ad_type": ad_type,
         "timing_source": "host_request",
-        "page_code": page,
+        "page_code": page_code,
         "sdk_user_id": uid,
         "network_ad_type": 4,
         "network_id": 22,
@@ -134,7 +134,7 @@ def build_event(uid, kind, decision_id, slot, page, scene, host_ad_type, ecpm, l
         "slot_code": slot,
         "platform_code": "tobid",
         "platform_name": "ToBid",
-        "ad_type": host_ad_type,
+        "ad_type": ad_type,
         "scene": scene,
         "app_version": APP_VERSION,
         "started_at": iso_of(started_ms),
@@ -179,7 +179,7 @@ class Runner:
             log(f"[事件] 上报异常 {e}")
             return {}
 
-    def ad_round(self, slot, page, scene, host_ad_type, ecpm, business_id):
+    def ad_round(self, slot, ad_type, scene, page_code, ecpm, business_id):
         try:
             resp = self.api.call("/app/ads/display-decisions", "POST", {
                 "scene": scene,
@@ -199,14 +199,14 @@ class Runner:
         started = int(time.time() * 1000)
         result = None
         try:
-            self.send_events([build_event(self.uid, "requested", decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started, False)])
+            self.send_events([build_event(self.uid, "requested", decision_id, slot, ad_type, scene, page_code, ecpm, load_id, started, False)])
             time.sleep(random.uniform(0.9, 1.3))
             self.send_events([
-                build_event(self.uid, "loaded", decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started, True),
-                build_event(self.uid, "shown", decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started, True),
+                build_event(self.uid, "loaded", decision_id, slot, ad_type, scene, page_code, ecpm, load_id, started, True),
+                build_event(self.uid, "shown", decision_id, slot, ad_type, scene, page_code, ecpm, load_id, started, True),
             ])
             time.sleep(random.uniform(1.8, 2.7))
-            self.send_events([build_event(self.uid, "closed", decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started, False)])
+            self.send_events([build_event(self.uid, "closed", decision_id, slot, ad_type, scene, page_code, ecpm, load_id, started, False)])
             time.sleep(0.6)
             resp = self.api.call("/app/ads/impression", "POST", {
                 "owner_user_id": self.uid,
