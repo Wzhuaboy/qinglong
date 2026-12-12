@@ -1,0 +1,456 @@
+import hashlib
+import hmac
+import json
+import os
+import random
+import time
+import urllib.request
+import urllib.error
+import uuid
+from datetime import datetime, timezone
+
+BASE = "https://api.v2.meiletao.com.cn/api/v1"
+SECRET = "uZ9nGuDx_SCmj_ATOe1pgB8ZH7FDuoRZVo2c6i6MdXulzkHr6W2ilmbhFSfWAa7a"
+SLOT_INTER = "9495461467689782"
+NETWORK_SLOT = "104877611"
+APP_VERSION = "2.0.11"
+VER_CODE = "3000065"
+CHANNEL = "official"
+
+LOG_LINES = []
+
+
+def log(msg):
+    line = f"[{datetime.now().strftime('%H:%M:%S')}] {msg}"
+    print(line, flush=True)
+    LOG_LINES.append(line)
+
+
+def iso_of(ms):
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{ms % 1000:03d}Z"
+
+
+def fingerprint():
+    return {
+        "brand": os.environ.get("MLT_BRAND", "Xiaomi"),
+        "model": os.environ.get("MLT_MODEL", "23127PN0CC"),
+        "os": "Android",
+        "os_version": os.environ.get("MLT_OS_VERSION", "14"),
+        "install_source": "",
+        "risk_signals": {
+            "emulator": 0,
+            "rooted": 0,
+            "usb_debug": 0,
+            "detected_at": iso_of(int(time.time() * 1000)),
+            "detector_version": "1",
+        },
+    }
+
+
+class MltApi:
+    def __init__(self, device_id, token=""):
+        self.device_id = device_id
+        self.token = token
+
+    def call(self, path, method="GET", body=None, token=None):
+        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode() if body is not None else b""
+        ts = str(int(time.time()))
+        nonce = uuid.uuid4().hex
+        sign_str = f"{method.upper()}\n/api/v1{path.split('?')[0]}\n{ts}\n{nonce}\n{hashlib.sha256(raw).hexdigest()}\n"
+        sign = hmac.new(SECRET.encode(), sign_str.encode(), hashlib.sha256).hexdigest()
+        headers = {
+            "X-Device-Id": self.device_id,
+            "X-App-Platform": "android",
+            "X-Timestamp": ts,
+            "X-Nonce": nonce,
+            "X-Sign": sign,
+            "X-App-Version-Code": VER_CODE,
+            "X-App-Channel": CHANNEL,
+            "User-Agent": "okhttp/4.12.0",
+            "Accept": "application/json",
+        }
+        tk = self.token if token is None else token
+        if tk:
+            headers["Authorization"] = f"Bearer {tk}"
+        req = urllib.request.Request(BASE + path, data=raw if body is not None else None, headers=headers, method=method.upper())
+        if body is not None:
+            req.add_header("Content-Type", "application/json; charset=utf-8")
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                text = resp.read().decode("utf-8", "replace")
+                code = resp.status
+        except urllib.error.HTTPError as e:
+            text = e.read().decode("utf-8", "replace")
+            code = e.code
+        try:
+            return json.loads(text)
+        except Exception:
+            return {"code": code, "message": text[:140]}
+
+    def guest_login(self):
+        body = fingerprint()
+        body["platform"] = "android"
+        body["channel"] = CHANNEL
+        body["existing_only"] = 0
+        return self.call("/app/auth/guest", "POST", body, token="")
+
+    def me(self):
+        return self.call("/app/me", "GET")
+
+    def wallet(self):
+        data = self.call("/app/wallet", "GET").get("data")
+        return data if isinstance(data, dict) else {}
+
+
+def build_event(uid, kind, decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started_ms, with_network):
+    now_ms = int(time.time() * 1000)
+    raw = {
+        "host_ad_type": host_ad_type,
+        "timing_source": "host_request",
+        "page_code": page,
+        "sdk_user_id": uid,
+        "network_ad_type": 4,
+        "network_id": 22,
+        "placement_id": slot,
+        "eCPM_original": str(ecpm),
+        "bid_type": 1,
+        "is_header_bidding": 1,
+        "platform_code": "tobid",
+    }
+    ev = {
+        "event_id": str(uuid.uuid4()),
+        "request_id": decision_id,
+        "slot_code": slot,
+        "platform_code": "tobid",
+        "platform_name": "ToBid",
+        "ad_type": host_ad_type,
+        "scene": scene,
+        "app_version": APP_VERSION,
+        "started_at": iso_of(started_ms),
+        "occurred_at": iso_of(now_ms),
+        "elapsed_ms": max(0, now_ms - started_ms),
+        "kind": kind,
+        "content": {"source": "tobid_sdk", "captured_at": iso_of(now_ms)},
+        "risk_coverage": "unavailable",
+        "raw": raw,
+    }
+    if with_network:
+        ev["network"] = "gromore"
+        ev["network_slot"] = NETWORK_SLOT
+        ev["load_id"] = load_id
+        ev["currency"] = "CNY"
+        ev["ecpm"] = str(ecpm)
+        ev["price_unit"] = "fen_per_mille"
+        ev["price_source"] = "tobid_sdk"
+    return ev
+
+
+class Runner:
+    def __init__(self, api, uid, target, max_rounds, cooldown):
+        self.api = api
+        self.uid = uid
+        self.target = target
+        self.max_rounds = max_rounds
+        self.cooldown = cooldown
+        self.today_earned = 0
+        self.session_total = 0
+        self.rounds = 0
+
+    def send_events(self, events):
+        try:
+            self.api.call("/app/ads/execution-events", "POST", {"owner_user_id": self.uid, "events": events})
+        except Exception as e:
+            log(f"[事件] 上报异常 {e}")
+
+    def ad_round(self, slot, page, scene, host_ad_type, ecpm, business_id):
+        try:
+            resp = self.api.call("/app/ads/display-decisions", "POST", {
+                "scene": scene,
+                "business_id": business_id,
+                "decision_id": "display-" + uuid.uuid4().hex,
+            })
+        except Exception as e:
+            return {"status": f"exc {e}", "reason": ""}
+        data = resp.get("data") if isinstance(resp, dict) else None
+        if not isinstance(data, dict) or not data.get("allowed"):
+            reason = data.get("reason", "") if isinstance(data, dict) else resp.get("message", "")
+            return {"status": "deny", "reason": reason}
+        decision_id = data.get("decision_id", "")
+        load_id = uuid.uuid4().hex
+        started = int(time.time() * 1000)
+        result = None
+        try:
+            self.send_events([build_event(self.uid, "requested", decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started, False)])
+            time.sleep(random.uniform(0.9, 1.3))
+            self.send_events([
+                build_event(self.uid, "loaded", decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started, True),
+                build_event(self.uid, "shown", decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started, True),
+            ])
+            time.sleep(random.uniform(1.8, 2.7))
+            self.send_events([build_event(self.uid, "closed", decision_id, slot, page, scene, host_ad_type, ecpm, load_id, started, False)])
+            time.sleep(0.6)
+            resp = self.api.call("/app/ads/impression", "POST", {
+                "owner_user_id": self.uid,
+                "event_id": decision_id,
+                "platform_code": "tobid",
+                "slot_code": slot,
+                "scene": scene,
+            })
+            result = resp.get("data") if isinstance(resp, dict) else None
+            if not isinstance(result, dict):
+                result = {}
+            if not result.get("status"):
+                result["status"] = f"code:{resp.get('code')} {resp.get('message', '')}"
+            result["_decision_id"] = decision_id
+            return result
+        finally:
+            try:
+                self.api.call(f"/app/ads/display-decisions/{decision_id}/release", "POST", {})
+            except Exception:
+                pass
+
+    def do_sign_in(self):
+        try:
+            data = self.api.call("/app/sign-in", "GET").get("data")
+        except Exception as e:
+            log(f"[签到] 异常 {e}")
+            return
+        signed = bool(data and data.get("signed_today"))
+        can_sign = True
+        if data:
+            for day in data.get("days") or []:
+                if day.get("status") == "today":
+                    can_sign = bool(day.get("can_sign", True))
+        if not signed and can_sign:
+            resp = self.api.call("/app/sign-in", "POST", {})
+            d = resp.get("data")
+            if resp.get("code") != 0 or not isinstance(d, dict):
+                log(f"[签到] 失败 {resp.get('code')} {resp.get('message', '')}")
+            else:
+                log(f"[签到] 成功 +{d.get('credited_coin', 0)} 连续 {d.get('continuous_days')} 天")
+        else:
+            log(f"[签到] 今日已签 连续 {data.get('continuous_days', '?') if data else '?'} 天")
+
+    def do_reg_reward(self):
+        try:
+            data = self.api.call("/app/registration-reward", "GET").get("data")
+        except Exception as e:
+            log(f"[注册奖励] 异常 {e}")
+            return
+        if not isinstance(data, dict):
+            return
+        amount = data.get("amount", 0) or 0
+        if data.get("status") != "available" or amount <= 0:
+            log(f"[注册奖励] 不可领 {data.get('status')}")
+            return
+        resp = self.api.call("/app/registration-reward/claim", "POST", {"expected_amount": amount})
+        log(f"[注册奖励] +{amount} code={resp.get('code')}")
+
+    def do_makeup(self):
+        try:
+            data = self.api.call("/app/sign-in", "GET").get("data")
+        except Exception as e:
+            log(f"[补签] 异常 {e}")
+            return
+        if not isinstance(data, dict):
+            return
+        for day in data.get("days") or []:
+            if not day.get("can_makeup"):
+                continue
+            date = day.get("date", "")
+            log(f"[补签] 尝试 {date}")
+            ad = self.ad_round(SLOT_INTER, "interstitial", "signin_makeup", "sign_in", random.randint(4000, 8999), date)
+            resp = self.api.call("/app/sign-in/makeup", "POST", {
+                "sign_date": date,
+                "ad_request_id": ad.get("_decision_id", ""),
+            })
+            d = resp.get("data")
+            amount = d.get("credited_coin", "-") if isinstance(d, dict) else "-"
+            log(f"[补签] {date} code={resp.get('code')} 金额={amount}")
+            time.sleep(2.5)
+
+    def do_reading(self):
+        try:
+            data = self.api.call("/app/reading?page=1&page_size=20", "GET").get("data")
+        except Exception as e:
+            log(f"[阅读] 异常 {e}")
+            return
+        items = data.get("items") if isinstance(data, dict) else None
+        if not items:
+            log("[阅读] 列表为空")
+            return
+        done = 0
+        for item in items[:6]:
+            aid = item.get("id", "")
+            detail = self.api.call(f"/app/reading/{aid}", "GET").get("data")
+            if not isinstance(detail, dict):
+                continue
+            title = (detail.get("title") or aid)[:16]
+            reward = detail.get("read_reward")
+            if not isinstance(reward, dict) or not reward.get("enabled"):
+                log(f"[阅读] 《{title}》无阅读奖励")
+            else:
+                read_token = reward.get("read_token", "")
+                if read_token:
+                    claim = self.api.call(f"/app/reading/{aid}/read-claim", "POST", {"read_token": read_token}).get("data")
+                    if isinstance(claim, dict) and claim.get("granted"):
+                        log(f"[阅读] 领奖 +{claim.get('amount')} 《{title}》")
+                        done += 1
+            time.sleep(1.2)
+        settle = self.api.call("/app/reading/rewards/settle-return", "POST", {}).get("data")
+        if isinstance(settle, dict) and settle.get("settled_beans", 0) > 0:
+            log(f"[阅读] 待结算 beans +{settle.get('settled_beans')}")
+        log(f"[阅读] 完成 {done} 篇")
+
+    def pick_article_id(self):
+        for attempt in range(1, 4):
+            try:
+                data = self.api.call("/app/reading?page=1&page_size=20", "GET").get("data")
+            except Exception as e:
+                log(f"[网络] 取文章 id 失败（第 {attempt}/3 次）：{type(e).__name__}，8s 后重试")
+                time.sleep(8)
+                continue
+            items = data.get("items") if isinstance(data, dict) else None
+            if items:
+                item = random.choice(items[:15])
+                aid = item.get("id", "")
+                if aid:
+                    return aid
+            log(f"[阅读] 第 {attempt} 次取列表为空")
+            time.sleep(3)
+        return None
+
+    def check_health(self):
+        try:
+            data = self.api.call("/app/me/health", "GET").get("data")
+        except Exception:
+            return
+        if isinstance(data, dict):
+            restrictions = data.get("restrictions") or []
+            if restrictions:
+                log(f"[风控] 限制 {len(restrictions)} 项 score={data.get('score')}")
+
+    def run(self):
+        me_resp = self.api.me()
+        me = me_resp.get("data")
+        if not isinstance(me, dict) or not me.get("id"):
+            log(f"[账号] 取用户信息失败：{me_resp.get('code')} {me_resp.get('message', '')}")
+            return False
+        self.uid = str(me.get("id"))
+        label = f"游客号 {self.uid}" if me.get("is_guest") else f"{me.get('phone', '')} · {self.uid}"
+        log(f"[账号] {label} 昵称={me.get('nickname', '?')}" + ("  ⚠ 游客号收益不进手机号账号" if me.get("is_guest") else ""))
+        self.check_health()
+        wallet = self.api.wallet()
+        self.today_earned = wallet.get("today_earned", 0) or 0
+        log(f"[钱包] 今日 {self.today_earned} 余额 {wallet.get('balance', 0)} 目标 {self.target}")
+        self.do_sign_in()
+        self.do_reg_reward()
+        self.do_makeup()
+        self.do_reading()
+        fail_streak = 0
+        no_article_streak = 0
+        while self.today_earned + self.session_total < self.target:
+            if self.max_rounds and self.rounds >= self.max_rounds:
+                log(f"[任务] 已达本轮上限 {self.max_rounds} 轮，收工")
+                break
+            article_id = self.pick_article_id()
+            if not article_id:
+                no_article_streak += 1
+                if no_article_streak >= 5:
+                    log("[任务] 连续 5 次拿不到文章 id，暂停任务（网络可能不通）")
+                    break
+                log(f"[网络] 本轮无文章 id（第 {no_article_streak}/5 次），60s 后重试")
+                time.sleep(60)
+                continue
+            no_article_streak = 0
+            round_start = time.time()
+            ad = self.ad_round(SLOT_INTER, "interstitial", "article_exit", "article", random.randint(12000, 36499), article_id)
+            self.rounds += 1
+            if ad.get("status") == "settled":
+                reward = ad.get("reward_amount", 0) or 0
+                self.session_total += reward
+                fail_streak = 0
+                log(f"[广告] #{self.rounds} 到账 +{reward} ｜本次 {self.session_total} ｜今日≈{self.today_earned + self.session_total}")
+            else:
+                fail_streak += 1
+                log(f"[广告] #{self.rounds} {ad.get('status', 'deny')} {ad.get('reason', '')}")
+                if fail_streak >= 5:
+                    log("[节流] 连续失败，暂停 45s 并复查风控")
+                    self.api.wallet()
+                    self.check_health()
+                    time.sleep(45)
+                    fail_streak = 0
+            wait = self.cooldown + random.randint(0, 19) - (time.time() - round_start)
+            if wait > 0 and self.today_earned + self.session_total < self.target:
+                if not self.max_rounds or self.rounds < self.max_rounds:
+                    log(f"[冷却] {int(wait)}s")
+                    time.sleep(wait)
+        wallet = self.api.wallet()
+        log(f"[收工] 本次 +{self.session_total} 今日 {wallet.get('today_earned', 0)} 余额 {wallet.get('balance', 0)} 共 {self.rounds} 轮")
+        return True
+
+
+def notify(title, content):
+    try:
+        import notify as ql_notify
+        ql_notify.send(title, content)
+        return
+    except Exception:
+        pass
+    try:
+        from sendNotify import send
+        send(title, content)
+    except Exception:
+        pass
+
+
+def parse_accounts():
+    raw = os.environ.get("MLT_TOKEN", "").strip()
+    accounts = []
+    if raw:
+        for seg in raw.replace("\n", "&").split("&"):
+            seg = seg.strip()
+            if not seg:
+                continue
+            if "#" in seg:
+                token, device_id = seg.split("#", 1)
+                accounts.append((token.strip(), device_id.strip()))
+            else:
+                accounts.append((seg, ""))
+    return accounts
+
+
+def main():
+    target = int(os.environ.get("MLT_TARGET", "140000"))
+    max_rounds = int(os.environ.get("MLT_MAX_ROUNDS", "0"))
+    cooldown = int(os.environ.get("MLT_COOLDOWN", "185"))
+    default_device = os.environ.get("MLT_DEVICE_ID", "").strip()
+    accounts = parse_accounts()
+    if not accounts and os.environ.get("MLT_GUEST", "") == "1":
+        accounts = [("", default_device)]
+    if not accounts:
+        log("未配置 MLT_TOKEN（token 或 token#device_id，多账号用 & 或换行分隔），或设置 MLT_GUEST=1 走游客登录")
+        return
+    for idx, (token, device_id) in enumerate(accounts, 1):
+        if not device_id:
+            device_id = default_device or str(uuid.uuid5(uuid.NAMESPACE_URL, "mlt:" + (token or "guest")))
+        api = MltApi(device_id, token)
+        if not token:
+            resp = api.guest_login()
+            data = resp.get("data")
+            if resp.get("code") != 0 or not isinstance(data, dict) or not data.get("access_token"):
+                log(f"[登录] 游客登录失败 {resp.get('code')} {resp.get('message', '')}")
+                continue
+            api.token = data["access_token"]
+            log(f"[登录] 游客登录成功 uid={(data.get('user') or {}).get('id', '')}（device_id={device_id}，固定此值才能续用同一游客号）")
+        log(f"===== 账号 {idx}/{len(accounts)} =====")
+        try:
+            Runner(api, "", target, max_rounds, cooldown).run()
+        except Exception as e:
+            log(f"[任务] 异常结束 {e}")
+    tail = "\n".join(LOG_LINES[-30:])
+    notify("美乐淘助手", tail[-1800:])
+
+
+if __name__ == "__main__":
+    main()
