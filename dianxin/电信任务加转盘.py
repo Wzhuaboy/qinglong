@@ -125,19 +125,46 @@ def login(phone, password, raw_android_id, account_index=None):
         cache[phone] = account_cache
     using_cached_token = bool(account_cache.get('token') and account_cache.get('userId'))
     if not using_cached_token:
-        if not raw_android_id:
+        use_android = bool(re.fullmatch(r'[0-9a-fA-F]{16}', raw_android_id)) if raw_android_id else False
+        if use_android:
+            client_type = '#11.0.0#channel8#Xiaomi 20#'
+            cipher_head = f"Xiaomi 20 8.0.0.{raw_android_id[:12]}"
+            system_version = '8.0.0'
+            device_uid = ''
+            is_chinatelecom = ''
+            android_id = encode(raw_android_id)
+        else:
             raw_android_id = hashlib.md5(phone.encode()).hexdigest()[:16]
-            log(f"[登录] {m_phone} 未填AndroidID，自动生成固定设备标识")
-        android_id = encode(raw_android_id)
+            client_type = '#10.5.0#channel50#iPhone 14 Pro Max#'
+            cipher_head = f"iPhone 14 15.4.{raw_android_id[:12]}"
+            system_version = '15.4.0'
+            device_uid = raw_android_id
+            is_chinatelecom = '0'
+            android_id = ''
+            log(f"[登录] {m_phone} 未填真实AndroidID，走iPhone设备标识登录")
         log(f"[登录] {m_phone} 正在请求新Token...")
         timestamp = ts()
+        field_data = {
+            'signSignatureString': '',
+            'loginType': '4',
+            'accountType': '',
+            'loginAuthCipherAsymmertric': encrypt_login_rsa(f"{cipher_head}{phone}{timestamp}{password}0$$$0."),
+            'deviceUid': device_uid,
+            'phoneNum': encode(phone),
+            'isChinatelecom': is_chinatelecom,
+            'systemVersion': system_version,
+            'loginAuthCipher': '',
+            'authentication': encode(password),
+        }
+        if use_android:
+            field_data['androidId'] = android_id
         body = {
             'headerInfos': {
                 'code': 'userLoginNormal',
                 'timestamp': timestamp,
                 'broadAccount': '',
                 'broadToken': '',
-                'clientType': '#13.1.0#channel38#Xiaomi 22021211RC#',
+                'clientType': client_type,
                 'provinceCode': '',
                 'shopId': '20002',
                 'source': '110003',
@@ -147,19 +174,7 @@ def login(phone, password, raw_android_id, account_index=None):
             },
             'content': {
                 'attach': 'test',
-                'fieldData': {
-                    'signSignatureString': '',
-                    'loginType': '4',
-                    'accountType': '',
-                    'loginAuthCipherAsymmertric': encrypt_login_rsa(f"iPhone 14 15.4.{raw_android_id[:12]}{phone}{timestamp}{password}0$$$0."),
-                    'deviceUid': '',
-                    'phoneNum': encode(phone),
-                    'isChinatelecom': '',
-                    'systemVersion': '12',
-                    'androidId': android_id,
-                    'loginAuthCipher': '',
-                    'authentication': encode(password),
-                },
+                'fieldData': field_data,
             },
         }
         res = api_req('https://appgologin.189.cn:9031/login/client/userLoginNormal', json=body, headers={'User-Agent': 'P216010901'}, log_msg=f"[请求登录] {m_phone}")
