@@ -157,21 +157,27 @@ def build_event(uid, kind, decision_id, slot, page, scene, host_ad_type, ecpm, l
 
 
 class Runner:
-    def __init__(self, api, uid, target, max_rounds, cooldown):
+    def __init__(self, api, uid, target, max_rounds, cooldown, max_fail=10):
         self.api = api
         self.uid = uid
         self.target = target
         self.max_rounds = max_rounds
         self.cooldown = cooldown
+        self.max_fail = max_fail
         self.today_earned = 0
         self.session_total = 0
         self.rounds = 0
 
     def send_events(self, events):
         try:
-            self.api.call("/app/ads/execution-events", "POST", {"owner_user_id": self.uid, "events": events})
+            resp = self.api.call("/app/ads/execution-events", "POST", {"owner_user_id": self.uid, "events": events})
+            if resp.get("code") != 0:
+                kinds = ",".join(e.get("kind", "") for e in events)
+                log(f"[事件] {kinds} 上报返回 code={resp.get('code')} {resp.get('message', '')}")
+            return resp
         except Exception as e:
             log(f"[事件] 上报异常 {e}")
+            return {}
 
     def ad_round(self, slot, page, scene, host_ad_type, ecpm, business_id):
         try:
@@ -183,6 +189,8 @@ class Runner:
         except Exception as e:
             return {"status": f"exc {e}", "reason": ""}
         data = resp.get("data") if isinstance(resp, dict) else None
+        if self.rounds < 2:
+            log(f"[广告调试] display-decisions code={resp.get('code')} data={json.dumps(data, ensure_ascii=False)[:300]}")
         if not isinstance(data, dict) or not data.get("allowed"):
             reason = data.get("reason", "") if isinstance(data, dict) else resp.get("message", "")
             return {"status": "deny", "reason": reason}
@@ -359,6 +367,7 @@ class Runner:
         self.do_makeup()
         self.do_reading()
         fail_streak = 0
+        consec_fail = 0
         no_article_streak = 0
         while self.today_earned + self.session_total < self.target:
             if self.max_rounds and self.rounds >= self.max_rounds:
@@ -381,10 +390,15 @@ class Runner:
                 reward = ad.get("reward_amount", 0) or 0
                 self.session_total += reward
                 fail_streak = 0
+                consec_fail = 0
                 log(f"[广告] #{self.rounds} 到账 +{reward} ｜本次 {self.session_total} ｜今日≈{self.today_earned + self.session_total}")
             else:
                 fail_streak += 1
+                consec_fail += 1
                 log(f"[广告] #{self.rounds} {ad.get('status', 'deny')} {ad.get('reason', '')}")
+                if consec_fail >= self.max_fail:
+                    log(f"[任务] 广告连续失败 {consec_fail} 轮仍未结算，停止刷广告，避免死循环")
+                    break
                 if fail_streak >= 5:
                     log("[节流] 连续失败，暂停 45s 并复查风控")
                     self.api.wallet()
@@ -435,6 +449,7 @@ def main():
     target = int(os.environ.get("MLT_TARGET", "140000"))
     max_rounds = int(os.environ.get("MLT_MAX_ROUNDS", "0"))
     cooldown = int(os.environ.get("MLT_COOLDOWN", "185"))
+    max_fail = int(os.environ.get("MLT_MAX_FAIL", "10"))
     default_device = os.environ.get("MLT_DEVICE_ID", "").strip()
     accounts = parse_accounts()
     phone = os.environ.get("MLT_PHONE", "").strip()
@@ -479,7 +494,7 @@ def main():
             log(f"[登录] 游客登录成功 uid={(data.get('user') or {}).get('id', '')}（device_id={device_id}，固定此值才能续用同一游客号）")
         log(f"===== 账号 {idx}/{len(accounts)} =====")
         try:
-            Runner(api, "", target, max_rounds, cooldown).run()
+            Runner(api, "", target, max_rounds, cooldown, max_fail).run()
         except Exception as e:
             log(f"[任务] 异常结束 {e}")
     tail = "\n".join(LOG_LINES[-30:])
