@@ -94,6 +94,17 @@ class MltApi:
         body["existing_only"] = 0
         return self.call("/app/auth/guest", "POST", body, token="")
 
+    def sms_send(self, phone):
+        return self.call("/app/auth/sms/send", "POST", {"phone": phone, "scene": "LOGIN"}, token="")
+
+    def phone_login(self, phone, sms_code):
+        return self.call("/app/auth/phone-login", "POST", {
+            "phone": phone,
+            "sms_code": sms_code,
+            "platform": "android",
+            "channel": CHANNEL,
+        }, token="")
+
     def me(self):
         return self.call("/app/me", "GET")
 
@@ -426,10 +437,33 @@ def main():
     cooldown = int(os.environ.get("MLT_COOLDOWN", "185"))
     default_device = os.environ.get("MLT_DEVICE_ID", "").strip()
     accounts = parse_accounts()
+    phone = os.environ.get("MLT_PHONE", "").strip()
+    sms_code = os.environ.get("MLT_SMS_CODE", "").strip()
+    if not accounts and phone:
+        device_id = default_device or str(uuid.uuid5(uuid.NAMESPACE_URL, "mlt:" + phone))
+        api = MltApi(device_id, "")
+        if not sms_code:
+            resp = api.sms_send(phone)
+            if resp.get("code") == 0:
+                log(f"[登录] 验证码已发送到 {phone}，把验证码填进环境变量 MLT_SMS_CODE 后再跑一次")
+            else:
+                log(f"[登录] 发送验证码失败 {resp.get('code')} {resp.get('message', '')}")
+            return
+        resp = api.phone_login(phone, sms_code)
+        data = resp.get("data")
+        if resp.get("code") != 0 or not isinstance(data, dict) or not data.get("access_token"):
+            log(f"[登录] 手机号登录失败 {resp.get('code')} {resp.get('message', '')}（验证码可能已过期，清空 MLT_SMS_CODE 再跑一次重新发码）")
+            return
+        token = data["access_token"]
+        device_id = data.get("device_id") or device_id
+        log(f"[登录] 手机号登录成功 uid={(data.get('user') or {}).get('id', '')}")
+        log("[登录] 把下面这行存进环境变量 MLT_TOKEN，之后就不用再填手机号和验证码了：")
+        log(f"{token}#{device_id}")
+        accounts = [(token, device_id)]
     if not accounts and os.environ.get("MLT_GUEST", "") == "1":
         accounts = [("", default_device)]
     if not accounts:
-        log("未配置 MLT_TOKEN（token 或 token#device_id，多账号用 & 或换行分隔），或设置 MLT_GUEST=1 走游客登录")
+        log("未配置 MLT_TOKEN（token 或 token#device_id，多账号用 & 或换行分隔），或设置 MLT_PHONE 走短信登录，或 MLT_GUEST=1 走游客登录")
         return
     for idx, (token, device_id) in enumerate(accounts, 1):
         if not device_id:
