@@ -348,9 +348,20 @@ def load_cache():
     if env_path:
         candidates.append(Path(env_path))
     candidates.append(Path(os.path.dirname(os.path.abspath(__file__))) / 'chinaTelecom_cache.json')
-    if os.path.isdir('/ql/data/scripts'):
-        candidates.extend(Path('/ql/data/scripts').rglob('chinaTelecom_cache.json'))
+    candidates.append(Path('chinaTelecom_cache.json'))
+    if os.path.isdir('/ql/data'):
+        candidates.extend(Path('/ql/data').rglob('chinaTelecom_cache.json'))
     merged = {}
+    env_json = os.environ.get('chinaTelecomCache', '').strip()
+    if env_json:
+        try:
+            data = json.loads(env_json)
+            if isinstance(data, dict):
+                for phone, info in data.items():
+                    if isinstance(info, dict) and info.get('token'):
+                        merged[phone] = info
+        except Exception as e:
+            log(f"[缓存] 环境变量 chinaTelecomCache 解析失败 {e}")
     for path in candidates:
         try:
             if path.exists():
