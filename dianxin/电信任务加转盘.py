@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import random
@@ -125,9 +126,8 @@ def login(phone, password, raw_android_id, account_index=None):
     using_cached_token = bool(account_cache.get('token') and account_cache.get('userId'))
     if not using_cached_token:
         if not raw_android_id:
-            prefix = f"[账号{account_index}]" if account_index is not None else f"[登录失败] {m_phone}"
-            log(f"{prefix} 错误：缺少AndroidID，格式应为 手机号#密码#AndroidID")
-            return None
+            raw_android_id = hashlib.md5(phone.encode()).hexdigest()[:16]
+            log(f"[登录] {m_phone} 未填AndroidID，自动生成固定设备标识")
         android_id = encode(raw_android_id)
         log(f"[登录] {m_phone} 正在请求新Token...")
         timestamp = ts()
