@@ -429,8 +429,10 @@ def notify(title, content):
         pass
 
 
-def parse_accounts():
-    raw = os.environ.get("MLT_TOKEN", "").strip()
+def parse_accounts(raw=None):
+    if raw is None:
+        raw = os.environ.get("MLT_TOKEN", "")
+    raw = raw.strip()
     accounts = []
     if raw:
         for seg in raw.replace("\n", "&").split("&"):
@@ -445,15 +447,45 @@ def parse_accounts():
     return accounts
 
 
+def token_file_path():
+    path = os.environ.get("MLT_TOKEN_FILE", "").strip()
+    if path:
+        return path
+    if os.path.isdir("/ql/data"):
+        return "/ql/data/meiletao_token.txt"
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "meiletao_token.txt")
+
+
+def load_saved_accounts():
+    try:
+        with open(token_file_path(), "r", encoding="utf-8") as f:
+            return parse_accounts(f.read())
+    except Exception:
+        return []
+
+
+def save_accounts(accounts):
+    try:
+        with open(token_file_path(), "w", encoding="utf-8") as f:
+            for token, device_id in accounts:
+                f.write(f"{token}#{device_id}\n")
+        return True
+    except Exception as e:
+        log(f"[登录] token 保存到文件失败 {e}")
+        return False
+
+
 def main():
     target = int(os.environ.get("MLT_TARGET", "140000"))
     max_rounds = int(os.environ.get("MLT_MAX_ROUNDS", "0"))
     cooldown = int(os.environ.get("MLT_COOLDOWN", "185"))
     max_fail = int(os.environ.get("MLT_MAX_FAIL", "10"))
     default_device = os.environ.get("MLT_DEVICE_ID", "").strip()
-    accounts = parse_accounts()
+    accounts = parse_accounts() or load_saved_accounts()
     phone = os.environ.get("MLT_PHONE", "").strip()
     sms_code = os.environ.get("MLT_SMS_CODE", "").strip()
+    if accounts:
+        log("[登录] 使用已保存的 token，无需验证码")
     if not accounts and phone:
         device_id = default_device or str(uuid.uuid5(uuid.NAMESPACE_URL, "mlt:" + phone))
         api = MltApi(device_id, "")
@@ -472,9 +504,12 @@ def main():
         token = data["access_token"]
         device_id = data.get("device_id") or device_id
         log(f"[登录] 手机号登录成功 uid={(data.get('user') or {}).get('id', '')}")
-        log("[登录] 把下面这行存进环境变量 MLT_TOKEN，之后就不用再填手机号和验证码了：")
-        log(f"{token}#{device_id}")
         accounts = [(token, device_id)]
+        if save_accounts(accounts):
+            log(f"[登录] token 已自动保存到 {token_file_path()}，之后运行不用再填手机号和验证码")
+        else:
+            log("[登录] 把下面这行存进环境变量 MLT_TOKEN，之后就不用再填手机号和验证码了：")
+            log(f"{token}#{device_id}")
     if not accounts and os.environ.get("MLT_GUEST", "") == "1":
         accounts = [("", default_device)]
     if not accounts:
@@ -493,10 +528,34 @@ def main():
             api.token = data["access_token"]
             log(f"[登录] 游客登录成功 uid={(data.get('user') or {}).get('id', '')}（device_id={device_id}，固定此值才能续用同一游客号）")
         log(f"===== 账号 {idx}/{len(accounts)} =====")
+        ok = False
         try:
-            Runner(api, "", target, max_rounds, cooldown, max_fail).run()
+            ok = Runner(api, "", target, max_rounds, cooldown, max_fail).run()
         except Exception as e:
             log(f"[任务] 异常结束 {e}")
+        if not ok and token and phone and idx == 1:
+            log("[登录] 已保存的 token 已失效，尝试用手机号重新登录")
+            login_api = MltApi(device_id, "")
+            if not sms_code:
+                resp = login_api.sms_send(phone)
+                if resp.get("code") == 0:
+                    log(f"[登录] 验证码已发送到 {phone}，把验证码填进环境变量 MLT_SMS_CODE 后再跑一次")
+                else:
+                    log(f"[登录] 发送验证码失败 {resp.get('code')} {resp.get('message', '')}")
+            else:
+                resp = login_api.phone_login(phone, sms_code)
+                data = resp.get("data")
+                if resp.get("code") == 0 and isinstance(data, dict) and data.get("access_token"):
+                    new_token = data["access_token"]
+                    new_device = data.get("device_id") or device_id
+                    save_accounts([(new_token, new_device)])
+                    log("[登录] 重新登录成功，token 已更新保存")
+                    try:
+                        Runner(MltApi(new_device, new_token), "", target, max_rounds, cooldown, max_fail).run()
+                    except Exception as e:
+                        log(f"[任务] 异常结束 {e}")
+                else:
+                    log(f"[登录] 手机号登录失败 {resp.get('code')} {resp.get('message', '')}（验证码可能已过期，清空 MLT_SMS_CODE 再跑一次重新发码）")
     tail = "\n".join(LOG_LINES[-30:])
     notify("美乐淘助手", tail[-1800:])
 
