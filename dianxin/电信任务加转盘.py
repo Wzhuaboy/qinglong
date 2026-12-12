@@ -186,6 +186,8 @@ def login(phone, password, raw_android_id, account_index=None):
                 code = response_data.get('resultCode', '')
                 desc = response_data.get('resultDesc') or '无响应数据'
                 log(f"[登录失败] {m_phone} [{code}] {desc}")
+                if str(code) in ('3006', '122001'):
+                    log(f"[登录失败] {m_phone} 密码登录被风控，请填真实AndroidID（手机号#服务密码#AndroidID）或确保缓存Token有效")
                 return None
             cache[phone] = {**res_data, 'rawAndroidId': raw_android_id, 'androidId': android_id}
             save_cache()
@@ -341,11 +343,27 @@ def sign_tasks(user):
 
 def load_cache():
     global cache
-    try:
-        if CACHE_FILE.exists():
-            cache = json.loads(CACHE_FILE.read_text(encoding='utf-8'))
-    except Exception:
-        cache = {}
+    candidates = [CACHE_FILE]
+    env_path = os.environ.get('CHINA_TELECOM_CACHE_FILE', '').strip()
+    if env_path:
+        candidates.append(Path(env_path))
+    candidates.append(Path(os.path.dirname(os.path.abspath(__file__))) / 'chinaTelecom_cache.json')
+    if os.path.isdir('/ql/data/scripts'):
+        candidates.extend(Path('/ql/data/scripts').rglob('chinaTelecom_cache.json'))
+    merged = {}
+    for path in candidates:
+        try:
+            if path.exists():
+                data = json.loads(path.read_text(encoding='utf-8'))
+                if isinstance(data, dict):
+                    for phone, info in data.items():
+                        if isinstance(info, dict) and info.get('token') and phone not in merged:
+                            merged[phone] = info
+        except Exception:
+            pass
+    cache = merged
+    if merged:
+        log(f"[缓存] 已加载 {len(merged)} 个账号的缓存Token")
 
 
 def save_cache():
