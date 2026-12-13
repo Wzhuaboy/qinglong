@@ -464,9 +464,11 @@ class Runner:
                 reason = ad.get("reason", "") or ""
                 self.deny_reasons[reason] = self.deny_reasons.get(reason, 0) + 1
                 log(f"[广告] #{self.rounds} scene={scene} {ad.get('status', 'deny')} {reason}")
-                if "定时" in reason and not self.working_scene and self.scene_idx < len(SCENE_CANDIDATES) - 1:
+                scene_mismatch = any(k in reason for k in ("定时", "禁止投放", "当前页面", "场景", "不支持", "无效"))
+                risk_deny = any(k in reason for k in ("频繁", "稍后", "上限", "风控", "异常"))
+                if scene_mismatch and not risk_deny and not self.working_scene and self.scene_idx < len(SCENE_CANDIDATES) - 1:
                     self.scene_idx += 1
-                    log(f"[应变] 普通插屏被拒，换定时类 scene 候选：{SCENE_CANDIDATES[self.scene_idx]}（未实测，首跑验证）")
+                    log(f"[应变] scene={scene} 与页面/类型不匹配被拒，换下一个候选：{SCENE_CANDIDATES[self.scene_idx]}（未实测，首跑验证）")
                     consec_deny = 0
                     human_sleep(20, 60)
                     continue
