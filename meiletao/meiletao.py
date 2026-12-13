@@ -237,7 +237,12 @@ def extract_wait_hint(data):
 SAFE_KEYS = ("id", "record_id", "claim_id", "participation_id", "checkin_id", "task_id", "welfare_id", "gift_id",
              "status", "state", "type", "amount", "coin", "coins", "reward", "reward_amount",
              "can_claim", "claimable", "available", "claimed", "participated", "checked_in", "is_claimed",
-             "title", "name", "date", "day", "progress", "target", "count", "total", "sort", "level")
+             "title", "name", "date", "day", "progress", "target", "count", "total", "sort", "level",
+             "enabled", "business_date", "next_refresh_at", "server_time", "amount_max",
+             "slot_id", "slot", "kind", "category", "label", "time", "period", "window",
+             "start", "end", "start_time", "end_time", "start_at", "end_at", "begin_time", "finish_time",
+             "opens_at", "closes_at", "open_time", "close_time", "reserve_start", "reserve_end",
+             "reserved", "can_reserve", "reservable", "full", "is_full", "quota", "remaining", "capacity")
 ID_KEYS = ("record_id", "claim_id", "participation_id", "checkin_id", "welfare_id", "gift_id", "task_id", "id")
 CLAIMABLE_WORDS = ("available", "claimable", "pending", "unclaimed", "not_claimed", "open", "active", "ready", "can_claim", "todo", "unfinished")
 
@@ -322,6 +327,120 @@ def collect_candidates(data, depth=0, out=None):
     return out
 
 
+SLOT_START_KEYS = ("start_time", "start_at", "start", "begin_time", "opens_at", "open_time", "reserve_start", "time")
+SLOT_END_KEYS = ("end_time", "end_at", "end", "finish_time", "closes_at", "close_time", "reserve_end")
+SLOT_OPEN_WORDS = ("open", "available", "reservable", "active", "ready", "can_reserve", "可预约", "进行中", "开放")
+SLOT_CLOSED_WORDS = ("closed", "full", "ended", "expired", "finished", "not_started", "upcoming", "已满", "已结束", "未开始", "未到")
+
+
+def parse_clock_minutes(val):
+    if isinstance(val, (int, float)) and val > 0:
+        ts = val / 1000 if val > 10_000_000_000 else val
+        if ts > 1_000_000_000:
+            dt = datetime.fromtimestamp(ts)
+            return dt.hour * 60 + dt.minute
+        if 0 <= val < 24 * 60:
+            return int(val)
+        return None
+    if isinstance(val, str):
+        text = val.strip()
+        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"):
+            try:
+                dt = datetime.strptime(text[:19], fmt)
+                return dt.hour * 60 + dt.minute
+            except Exception:
+                pass
+        parts = text.replace("：", ":").split(":")
+        if len(parts) >= 2 and parts[0].strip().isdigit() and parts[1].strip()[:2].isdigit():
+            hour = int(parts[0].strip())
+            minute = int(parts[1].strip()[:2])
+            if 0 <= hour < 24 and 0 <= minute < 60:
+                return hour * 60 + minute
+    return None
+
+
+def fmt_minutes(minutes):
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def slot_field(slot, keys):
+    for key in keys:
+        if isinstance(slot, dict) and slot.get(key) not in (None, ""):
+            return slot.get(key)
+    return None
+
+
+def analyze_welfare(data):
+    info = {"reservable": None, "next_slot": "", "slots": []}
+    if not isinstance(data, dict):
+        return info
+    now_min = parse_clock_minutes(data.get("server_time"))
+    if now_min is None:
+        now = datetime.now()
+        now_min = now.hour * 60 + now.minute
+    any_enabled = False
+    any_slot = False
+    saw_closed = False
+    next_candidates = []
+    for kind in ("meal", "water"):
+        section = data.get(kind)
+        if not isinstance(section, dict):
+            continue
+        if section.get("enabled"):
+            any_enabled = True
+        slots = section.get("slots")
+        if not isinstance(slots, list):
+            continue
+        for slot in slots[:12]:
+            if not isinstance(slot, dict):
+                continue
+            any_slot = True
+            start_raw = slot_field(slot, SLOT_START_KEYS)
+            end_raw = slot_field(slot, SLOT_END_KEYS)
+            start_min = parse_clock_minutes(start_raw)
+            end_min = parse_clock_minutes(end_raw)
+            status = str(slot.get("status") or slot.get("state") or "").lower()
+            entry = {"kind": kind, "slot": slot, "start_min": start_min, "end_min": end_min,
+                     "start_raw": start_raw, "end_raw": end_raw, "status": status}
+            info["slots"].append(entry)
+            flagged_open = slot.get("can_reserve") is True or slot.get("reservable") is True or any(w in status for w in SLOT_OPEN_WORDS)
+            flagged_closed = slot.get("full") is True or slot.get("is_full") is True or slot.get("remaining") == 0 or any(w in status for w in SLOT_CLOSED_WORDS)
+            in_window = start_min is not None and end_min is not None and start_min <= now_min <= end_min
+            if section.get("enabled") is not False and (flagged_open or (in_window and not flagged_closed)):
+                info["reservable"] = True
+            if flagged_closed or (start_min is not None and now_min < start_min) or (end_min is not None and now_min > end_min):
+                saw_closed = True
+            if start_min is not None and start_min > now_min:
+                next_candidates.append((start_min, kind, start_raw, end_raw))
+    if info["reservable"] is True:
+        return info
+    if data.get("enabled") is False or (any_slot and saw_closed) or (any_slot and not any_enabled):
+        info["reservable"] = False
+    if next_candidates:
+        next_candidates.sort()
+        start_min, kind, start_raw, end_raw = next_candidates[0]
+        info["next_slot"] = f"{kind} {fmt_minutes(start_min)}" + (f"-{fmt_minutes(parse_clock_minutes(end_raw))}" if parse_clock_minutes(end_raw) is not None else "")
+    return info
+
+
+def describe_welfare(data):
+    if not isinstance(data, dict):
+        log(f"[记录] welfare data 非 dict type={type(data).__name__}")
+        return
+    reservation = data.get("reservation") if isinstance(data.get("reservation"), dict) else {}
+    log(f"[记录] welfare enabled={data.get('enabled')} business_date={data.get('business_date')} server_time={data.get('server_time')} next_refresh_at={data.get('next_refresh_at')}")
+    log(f"[记录] welfare reservation amount={reservation.get('amount')} amount_max={reservation.get('amount_max')} enabled={reservation.get('enabled')}")
+    for kind in ("meal", "water"):
+        section = data.get(kind) if isinstance(data.get(kind), dict) else {}
+        slots = section.get("slots") if isinstance(section.get("slots"), list) else []
+        shown = [safe_item(s) for s in slots[:8] if isinstance(s, dict)]
+        log(f"[记录] welfare {kind} enabled={section.get('enabled')} slots共{len(slots)}个 {json.dumps(shown, ensure_ascii=False)[:900]}")
+    for key in ("reservations", "pending_claims"):
+        items = data.get(key) if isinstance(data.get(key), list) else []
+        shown = [safe_item(s) for s in items[:5] if isinstance(s, dict)]
+        log(f"[记录] welfare {key} 共{len(items)}条 {json.dumps(shown, ensure_ascii=False)[:600]}")
+
+
 class Runner:
     def __init__(self, api, uid, target, max_rounds, cooldown, max_fail=3):
         self.api = api
@@ -341,6 +460,9 @@ class Runner:
         self.record_cache = {}
         self.deny_reasons = {}
         self.candidates = list(AD_CANDIDATES)
+        self.welfare_wait = ""
+        self.welfare_reserved = False
+        self.skip_ads = False
 
     def send_events(self, events):
         try:
@@ -445,9 +567,113 @@ class Runner:
             human_sleep(0.5, 1.5)
         return []
 
+    def welfare_record_ids(self, data):
+        ids = []
+        if isinstance(data, dict):
+            for key in ("reservations", "pending_claims"):
+                items = data.get(key)
+                if isinstance(items, list):
+                    for rid, _hint, _safe in collect_candidates(items):
+                        if rid not in ids:
+                            ids.append(rid)
+        return ids
+
+    def fetch_welfare(self):
+        try:
+            resp = self.api.call("/app/welfare", "GET")
+        except Exception as e:
+            log(f"[记录] GET /app/welfare 异常 {e}")
+            return None
+        log(f"[记录] GET /app/welfare code={resp.get('code')} {str(resp.get('message', ''))[:60]}")
+        if resp.get("code") == 0 and isinstance(resp.get("data"), dict):
+            describe_welfare(resp.get("data"))
+            return resp.get("data")
+        return None
+
+    def prepare_welfare(self):
+        if "welfare" in self.record_cache:
+            return self.record_cache["welfare"]
+        data = self.fetch_welfare()
+        if data is None:
+            self.record_cache["welfare"] = []
+            return []
+        ids = self.welfare_record_ids(data)
+        if ids:
+            log(f"[记录] welfare 已有预约/待领取记录 id={ids}，优先用 welfare_<id> 试广告")
+            self.record_cache["welfare"] = ids[:6]
+            return self.record_cache["welfare"]
+        info = analyze_welfare(data)
+        if info["reservable"] is False:
+            next_text = info["next_slot"] or "未知"
+            self.welfare_wait = f"下个时段 {next_text}，next_refresh_at={data.get('next_refresh_at')}"
+            log(f"[记录] welfare 当前时段不可预约（未到点/已满/未开启），{self.welfare_wait}；建议在时段开始时再跑，本次不傻试广告")
+            self.record_cache["welfare"] = []
+            return []
+        if info["reservable"] is True:
+            log("[记录] welfare 当前有时段可预约，试创建预约记录")
+        else:
+            log("[记录] welfare 时段结构看不出是否可预约，试创建预约记录（候选端点，未实测）")
+        slot_bodies = []
+        for entry in info["slots"]:
+            slot = entry["slot"]
+            sid = slot.get("slot_id") or slot.get("id")
+            label = slot.get("label") or slot.get("time") or entry["start_raw"]
+            if sid not in (None, ""):
+                slot_bodies.append({"type": entry["kind"], "slot_id": sid})
+                slot_bodies.append({"slot_id": sid})
+            elif label not in (None, ""):
+                slot_bodies.append({"type": entry["kind"], "slot": label})
+            if len(slot_bodies) >= 4:
+                break
+        bodies = [{}, {"type": "meal"}, {"type": "water"}] + slot_bodies
+        endpoints = ["/app/welfare/reservation", "/app/welfare/reservations", "/app/welfare/reserve",
+                     "/app/welfare/meal/reserve", "/app/welfare/water/reserve"]
+        attempts = 0
+        for path in endpoints:
+            for body in bodies:
+                if attempts >= 20:
+                    break
+                attempts += 1
+                try:
+                    resp = self.api.call(path, "POST", body)
+                except Exception as e:
+                    log(f"[记录] POST {path} body={json.dumps(body, ensure_ascii=False)} 异常 {e}（候选端点，未实测）")
+                    continue
+                code = resp.get("code")
+                message = str(resp.get("message", ""))[:60]
+                log(f"[记录] POST {path} body={json.dumps(body, ensure_ascii=False)} code={code} {message} data结构 {describe_data(resp.get('data'))[:300]}（候选端点，未实测）")
+                if code == 0:
+                    self.welfare_reserved = True
+                    log(f"[记录] welfare 预约创建成功 {path}，重新拉取记录提取 id")
+                    fresh = self.fetch_welfare()
+                    ids = self.welfare_record_ids(fresh)
+                    for rid, _hint, _safe in collect_candidates(resp.get("data")):
+                        if rid not in ids:
+                            ids.append(rid)
+                    if ids:
+                        log(f"[记录] welfare 预约记录 id={ids}，优先用 welfare_<id> 试广告")
+                    else:
+                        log("[记录] welfare 预约已创建但没提取到 id，优先用 welfare_1 试广告")
+                    self.record_cache["welfare"] = ids[:6]
+                    return self.record_cache["welfare"]
+                if "not found" in message.lower() or code == 404:
+                    break
+                human_sleep(0.5, 1.5)
+            if attempts >= 20:
+                break
+        log("[记录] welfare 预约候选端点全试完未成功，仍用默认 welfare_1 候选试")
+        self.record_cache["welfare"] = []
+        return []
+
     def prepare_record(self, kind):
         if kind in self.record_cache:
             return self.record_cache[kind]
+        if kind == "gift":
+            log("[记录] gift 无可用端点（实测全 Not Found），降级只保留 gift_1 静态候选，不再探端点")
+            self.record_cache[kind] = []
+            return []
+        if kind == "welfare":
+            return self.prepare_welfare()
         gets = [f"/app/{kind}", f"/app/{kind}/list"]
         if kind == "gift":
             gets.append("/app/checkin")
@@ -522,9 +748,20 @@ class Runner:
             if ids:
                 dyn.append(("timed_interstitial", kind, ids[0]))
                 dyn.append(("page_enter", kind, ids[0]))
+        if self.welfare_reserved and not record_ids.get("welfare"):
+            dyn.insert(0, ("welfare_1", "welfare", "1"))
+        if self.welfare_wait:
+            self.skip_ads = True
+            log(f"[任务] welfare 未到可预约时段（{self.welfare_wait}），签到阅读已完成，本次收工不傻试广告；建议把任务定时改到时段开始时跑")
+            return
         if dyn:
-            rest = [c for c in AD_CANDIDATES if c[0] not in ("welfare_1", "gift_1")]
-            self.candidates = dyn + rest
+            welfare_ids = record_ids.get("welfare") or []
+            rest = [c for c in AD_CANDIDATES if not (c[0] == "welfare_1" and welfare_ids)]
+            merged = []
+            for combo in dyn + rest:
+                if combo not in merged:
+                    merged.append(combo)
+            self.candidates = merged
             log(f"[应变] 动态候选优先：{[(c[0], c[1], c[2]) for c in dyn]}，共 {len(self.candidates)} 个组合")
 
     def do_sign_in(self):
@@ -679,7 +916,7 @@ class Runner:
         consec_deny = 0
         no_article_streak = 0
         session_deadline = time.time() + int(os.environ.get("MLT_MAX_MINUTES", "150")) * 60
-        while self.today_earned >= 0 and self.today_earned + self.session_total < self.target:
+        while not self.skip_ads and self.today_earned >= 0 and self.today_earned + self.session_total < self.target:
             if self.max_rounds and self.rounds >= self.max_rounds:
                 log(f"[任务] 已达本轮上限 {self.max_rounds} 轮，收工")
                 break
