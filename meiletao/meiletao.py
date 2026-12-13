@@ -156,10 +156,46 @@ def build_event(uid, kind, decision_id, slot, ad_type, scene, page_code, ecpm, l
     return ev
 
 
-SCENE_CANDIDATES = [s.strip() for s in os.environ.get(
-    "MLT_AD_SCENES",
-    "article_exit,timed_interstitial,timer_interstitial,scheduled_interstitial,home_timed_interstitial",
-).split(",") if s.strip()]
+SCENE_PAGE = {
+    "welfare": "welfare",
+    "gift": "gift",
+    "page_enter": "home",
+    "signin_makeup": "sign_in",
+    "timed_interstitial": "home",
+    "article_exit": "article",
+}
+
+
+def combo_for_scene(scene):
+    base = scene.rsplit("_", 1)[0] if scene.rsplit("_", 1)[-1].isdigit() else scene
+    page = SCENE_PAGE.get(base, SCENE_PAGE.get(scene, "home"))
+    if base in ("welfare", "gift"):
+        biz = scene.rsplit("_", 1)[-1]
+    elif scene == "signin_makeup":
+        biz = "date"
+    elif scene == "article_exit":
+        biz = "article"
+    else:
+        biz = "ts"
+    return (scene, page, biz)
+
+
+_env_scenes = [x.strip() for x in os.environ.get("MLT_AD_SCENES", "").split(",") if x.strip()]
+if _env_scenes:
+    AD_CANDIDATES = [combo_for_scene(x) for x in _env_scenes]
+else:
+    AD_CANDIDATES = [
+        ("welfare_1", "welfare", "1"),
+        ("gift_1", "gift", "1"),
+        ("page_enter", "home", "ts"),
+        ("page_enter", "index", "ts"),
+        ("signin_makeup", "sign_in", "date"),
+        ("timed_interstitial", "home", "ts"),
+        ("timed_interstitial", "index", "ts"),
+        ("timed_interstitial", "main", ""),
+        ("welfare_1", "home", "1"),
+        ("gift_1", "home", "1"),
+    ]
 
 
 def human_sleep(lo, hi):
@@ -198,8 +234,9 @@ class Runner:
         self.today_earned = 0
         self.session_total = 0
         self.rounds = 0
-        self.scene_idx = 0
-        self.working_scene = None
+        self.cand_idx = 0
+        self.working_combo = None
+        self.risk_retries = 0
         self.start_balance = None
         self.deny_reasons = {}
 
@@ -228,7 +265,7 @@ class Runner:
             reason = data.get("reason", "") if isinstance(data, dict) else resp.get("message", "")
             if reason not in self.deny_reasons:
                 log(f"[广告调试] scene={scene} 被拒 code={resp.get('code')} data={json.dumps(data, ensure_ascii=False)[:400]}")
-            return {"status": "deny", "reason": reason, "scene": scene,
+            return {"status": "deny", "reason": reason, "scene": scene, "code": resp.get("code"),
                     "wait_hint": extract_wait_hint(data), "data": data if isinstance(data, dict) else {}}
         decision_id = data.get("decision_id", "")
         load_id = uuid.uuid4().hex
@@ -432,58 +469,76 @@ class Runner:
                     log(f"[风控] 余额/今日收益异常（余额 {bal} 今日 {today}），疑似资金更正，立即停刷广告")
                     break
                 self.check_health()
-            article_id = self.pick_article_id()
-            if not article_id:
-                no_article_streak += 1
-                if no_article_streak >= 3:
-                    log("[任务] 连续 3 次拿不到文章 id，暂停任务（网络可能不通）")
-                    break
-                human_sleep(40, 90)
-                continue
-            no_article_streak = 0
-            try:
-                self.api.call(f"/app/reading/{article_id}", "GET")
-            except Exception:
-                pass
-            dwell = random.uniform(28, 85)
-            log(f"[阅读] 停留 {int(dwell)}s 后退出")
-            time.sleep(dwell)
-            scene = self.working_scene or SCENE_CANDIDATES[min(self.scene_idx, len(SCENE_CANDIDATES) - 1)]
-            ad = self.ad_round(SLOT_INTER, "interstitial", scene, "article", pick_ecpm(), article_id)
+            combo = self.working_combo or AD_CANDIDATES[self.cand_idx]
+            scene, page_code, biz_kind = combo
+            article_id = None
+            if biz_kind == "article" or page_code == "article":
+                article_id = self.pick_article_id()
+                if not article_id:
+                    no_article_streak += 1
+                    if no_article_streak >= 3:
+                        log("[任务] 连续 3 次拿不到文章 id，暂停任务（网络可能不通）")
+                        break
+                    human_sleep(40, 90)
+                    continue
+                no_article_streak = 0
+                try:
+                    self.api.call(f"/app/reading/{article_id}", "GET")
+                except Exception:
+                    pass
+                dwell = random.uniform(28, 85)
+                log(f"[阅读] 停留 {int(dwell)}s 后退出")
+                time.sleep(dwell)
+                business_id = article_id
+            else:
+                dwell = random.uniform(6, 22)
+                log(f"[浏览] {page_code} 页停留 {int(dwell)}s")
+                time.sleep(dwell)
+                if biz_kind == "date":
+                    business_id = datetime.now().strftime("%Y-%m-%d")
+                elif biz_kind == "ts":
+                    business_id = str(int(time.time()))
+                else:
+                    business_id = biz_kind
+            ad = self.ad_round(SLOT_INTER, "interstitial", scene, page_code, pick_ecpm(), business_id)
             self.rounds += 1
             if ad.get("status") == "settled":
                 reward = ad.get("reward_amount", 0) or 0
                 self.session_total += reward
                 consec_deny = 0
-                if not self.working_scene:
-                    self.working_scene = scene
-                    log(f"[广告] scene={scene} 可用，后续固定用它")
+                self.risk_retries = 0
+                if not self.working_combo:
+                    self.working_combo = combo
+                    log(f"[广告] 组合 scene={scene} page_code={page_code} 可用，后续固定用它")
                 log(f"[广告] #{self.rounds} 到账 +{reward} ｜本次 {self.session_total} ｜今日≈{self.today_earned + self.session_total}")
             else:
-                consec_deny += 1
                 reason = ad.get("reason", "") or ""
                 self.deny_reasons[reason] = self.deny_reasons.get(reason, 0) + 1
-                log(f"[广告] #{self.rounds} scene={scene} {ad.get('status', 'deny')} {reason}")
-                scene_mismatch = any(k in reason for k in ("定时", "禁止投放", "当前页面", "场景", "不支持", "无效"))
+                log(f"[广告] #{self.rounds} scene={scene} page_code={page_code} {ad.get('status', 'deny')} {reason}")
                 risk_deny = any(k in reason for k in ("频繁", "稍后", "上限", "风控", "异常"))
-                if scene_mismatch and not risk_deny and not self.working_scene and self.scene_idx < len(SCENE_CANDIDATES) - 1:
-                    self.scene_idx += 1
-                    log(f"[应变] scene={scene} 与页面/类型不匹配被拒，换下一个候选：{SCENE_CANDIDATES[self.scene_idx]}（未实测，首跑验证）")
-                    consec_deny = 0
-                    human_sleep(20, 60)
-                    continue
-                if ad.get("wait_hint"):
+                if ad.get("wait_hint") and self.risk_retries < 2:
+                    self.risk_retries += 1
                     log(f"[应变] 服务端提示等待 {ad['wait_hint']}s，照做")
                     time.sleep(ad["wait_hint"] + random.uniform(5, 30))
-                    consec_deny = 0
                     continue
-                if any(k in reason for k in ("频繁", "稍后", "上限", "风控", "异常")):
-                    log("[应变] 命中风控类拒绝，降速长歇")
+                if risk_deny and self.risk_retries < 2:
+                    self.risk_retries += 1
+                    log("[应变] 命中风控类拒绝，降速长歇后重试同一组合")
                     human_sleep(600, 1200)
-                    consec_deny = 0
                     continue
+                if not self.working_combo:
+                    self.cand_idx += 1
+                    self.risk_retries = 0
+                    if self.cand_idx >= len(AD_CANDIDATES):
+                        log(f"[任务] {len(AD_CANDIDATES)} 个候选组合全部试完均未结算，熔断停刷（签到阅读已完成）")
+                        break
+                    nxt = AD_CANDIDATES[self.cand_idx]
+                    log(f"[应变] 组合 scene={scene} page_code={page_code} 不可用，换下一个候选：scene={nxt[0]} page_code={nxt[1]}")
+                    human_sleep(15, 45)
+                    continue
+                consec_deny += 1
                 if consec_deny >= self.max_fail:
-                    log(f"[任务] 广告连续被拒 {consec_deny} 轮，快速熔断停刷（签到阅读已完成），不傻等冷却")
+                    log(f"[任务] 已验证组合连续被拒 {consec_deny} 轮，快速熔断停刷，不傻等冷却")
                     break
                 human_sleep(90, 240)
                 continue
