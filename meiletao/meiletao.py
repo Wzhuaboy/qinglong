@@ -187,12 +187,20 @@ else:
     AD_CANDIDATES = [
         ("welfare_1", "welfare", "1"),
         ("gift_1", "gift", "1"),
-        ("page_enter", "home", "ts"),
-        ("page_enter", "index", "ts"),
         ("signin_makeup", "sign_in", "date"),
         ("timed_interstitial", "home", "ts"),
         ("timed_interstitial", "index", "ts"),
         ("timed_interstitial", "main", ""),
+        ("timed_interstitial", "article", "article"),
+        ("timed_interstitial", "sign_in", "date"),
+        ("timed_interstitial", "welfare", "1"),
+        ("timed_interstitial", "gift", "1"),
+        ("page_enter", "home", "ts"),
+        ("page_enter", "index", "ts"),
+        ("page_enter", "article", "article"),
+        ("page_enter", "sign_in", "date"),
+        ("page_enter", "welfare", "1"),
+        ("page_enter", "gift", "1"),
         ("welfare_1", "home", "1"),
         ("gift_1", "home", "1"),
     ]
@@ -238,6 +246,8 @@ class Runner:
         self.working_combo = None
         self.risk_retries = 0
         self.start_balance = None
+        self.today_baseline = 0
+        self.record_cache = {}
         self.deny_reasons = {}
 
     def send_events(self, events):
@@ -303,6 +313,71 @@ class Runner:
                 self.api.call(f"/app/ads/display-decisions/{decision_id}/release", "POST", {})
             except Exception:
                 pass
+
+    def find_record_id(self, data, depth=0):
+        if depth > 4:
+            return ""
+        if isinstance(data, dict):
+            for key in ("record_id", "claim_id", "participation_id", "checkin_id", "task_id", "id"):
+                val = data.get(key)
+                if isinstance(val, (int, float)) and val > 0:
+                    return str(int(val))
+                if isinstance(val, str) and val.isdigit():
+                    return val
+            for val in data.values():
+                found = self.find_record_id(val, depth + 1)
+                if found:
+                    return found
+        elif isinstance(data, list):
+            for item in data[:5]:
+                found = self.find_record_id(item, depth + 1)
+                if found:
+                    return found
+        return ""
+
+    def prepare_record(self, kind):
+        if kind in self.record_cache:
+            return self.record_cache[kind]
+        if kind == "welfare":
+            gets = ["/app/welfare", "/app/welfare/list", "/app/welfare/tasks", "/app/welfare/claims", "/app/welfare/records"]
+            posts = ["/app/welfare/join", "/app/welfare/participate", "/app/welfare/records", "/app/welfare/claim"]
+        else:
+            gets = ["/app/gift", "/app/gift/list", "/app/gift/checkin", "/app/checkin", "/app/check-in"]
+            posts = ["/app/gift/checkin", "/app/gift/join", "/app/gift/participate", "/app/checkin", "/app/check-in"]
+        found_id = ""
+        for path in gets:
+            try:
+                resp = self.api.call(path, "GET")
+            except Exception as e:
+                log(f"[记录] GET {path} 异常 {e}（候选端点，未实测）")
+                continue
+            code = resp.get("code")
+            log(f"[记录] GET {path} code={code} {str(resp.get('message', ''))[:60]}（候选端点，未实测）")
+            if code == 0:
+                found_id = self.find_record_id(resp.get("data"))
+                if found_id:
+                    log(f"[记录] {kind} 列表里找到记录 id={found_id}")
+                    break
+            human_sleep(1, 3)
+        for path in posts:
+            body = {"id": int(found_id)} if found_id else {}
+            try:
+                resp = self.api.call(path, "POST", body)
+            except Exception as e:
+                log(f"[记录] POST {path} 异常 {e}（候选端点，未实测）")
+                continue
+            code = resp.get("code")
+            log(f"[记录] POST {path} code={code} {str(resp.get('message', ''))[:60]}（候选端点，未实测）")
+            if code == 0:
+                rid = self.find_record_id(resp.get("data")) or found_id
+                if rid:
+                    log(f"[记录] {kind} 记录已创建/参与 id={rid}，广告 business_id 用它")
+                    self.record_cache[kind] = rid
+                    return rid
+            human_sleep(1, 3)
+        log(f"[记录] {kind} 没找到能创建记录的端点，仍用默认 business_id 试")
+        self.record_cache[kind] = found_id
+        return found_id
 
     def do_sign_in(self):
         try:
@@ -437,6 +512,7 @@ class Runner:
         self.check_health()
         wallet = self.api.wallet()
         self.today_earned = wallet.get("today_earned", 0) or 0
+        self.today_baseline = self.today_earned
         self.start_balance = wallet.get("balance", 0) or 0
         log(f"[钱包] 今日 {self.today_earned} 余额 {self.start_balance} 目标 {self.target}")
         if self.today_earned < 0 and os.environ.get("MLT_FORCE_AD", "") == "1":
@@ -461,12 +537,12 @@ class Runner:
             if time.time() > session_deadline:
                 log("[任务] 已达单次运行时长上限，收工（拟真：真人不会连刷几小时）")
                 break
-            if self.rounds and self.rounds % random.randint(4, 7) == 0:
+            if self.working_combo and self.rounds and self.rounds % random.randint(4, 7) == 0:
                 w = self.api.wallet()
                 bal = w.get("balance", 0) or 0
                 today = w.get("today_earned", 0) or 0
-                if today < 0 or bal < self.start_balance + self.session_total - 500:
-                    log(f"[风控] 余额/今日收益异常（余额 {bal} 今日 {today}），疑似资金更正，立即停刷广告")
+                if today < self.today_baseline - 500 or bal < self.start_balance + self.session_total - 500:
+                    log(f"[风控] 运行中出现新负变动（余额 {bal} 今日 {today}，基线 今日 {self.today_baseline} 余额 {self.start_balance}），疑似新一轮资金更正，立即停刷广告")
                     break
                 self.check_health()
             combo = self.working_combo or AD_CANDIDATES[self.cand_idx]
@@ -476,6 +552,11 @@ class Runner:
                 article_id = self.pick_article_id()
                 if not article_id:
                     no_article_streak += 1
+                    if not self.working_combo and self.cand_idx + 1 < len(AD_CANDIDATES):
+                        self.cand_idx += 1
+                        nxt = AD_CANDIDATES[self.cand_idx]
+                        log(f"[应变] 拿不到文章 id，跳过组合 scene={scene} page_code={page_code}，换下一个候选：scene={nxt[0]} page_code={nxt[1]}")
+                        continue
                     if no_article_streak >= 3:
                         log("[任务] 连续 3 次拿不到文章 id，暂停任务（网络可能不通）")
                         break
@@ -500,6 +581,13 @@ class Runner:
                     business_id = str(int(time.time()))
                 else:
                     business_id = biz_kind
+            for kind in ("welfare", "gift"):
+                if scene.startswith(kind + "_"):
+                    rid = self.prepare_record(kind)
+                    if rid:
+                        business_id = rid
+                        scene = f"{kind}_{rid}"
+                    break
             ad = self.ad_round(SLOT_INTER, "interstitial", scene, page_code, pick_ecpm(), business_id)
             self.rounds += 1
             if ad.get("status") == "settled":
