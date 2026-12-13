@@ -187,7 +187,6 @@ else:
     AD_CANDIDATES = [
         ("welfare_1", "welfare", "1"),
         ("gift_1", "gift", "1"),
-        ("signin_makeup", "sign_in", "date"),
         ("timed_interstitial", "home", "ts"),
         ("timed_interstitial", "index", "ts"),
         ("timed_interstitial", "main", ""),
@@ -203,6 +202,10 @@ else:
         ("page_enter", "gift", "1"),
         ("welfare_1", "home", "1"),
         ("gift_1", "home", "1"),
+        ("timed_interstitial", "home", "ts", {"slot_code": SLOT_INTER, "ad_type": "interstitial", "page_code": "home"}),
+        ("page_enter", "home", "ts", {"slot_code": SLOT_INTER, "ad_type": "interstitial", "page_code": "home"}),
+        ("timed_interstitial", "home", "ts", {"slot_id": SLOT_INTER, "position": "home"}),
+        ("page_enter", "home", "ts", {"slot_id": SLOT_INTER, "position": "home"}),
     ]
 
 
@@ -231,6 +234,94 @@ def extract_wait_hint(data):
     return 0
 
 
+SAFE_KEYS = ("id", "record_id", "claim_id", "participation_id", "checkin_id", "task_id", "welfare_id", "gift_id",
+             "status", "state", "type", "amount", "coin", "coins", "reward", "reward_amount",
+             "can_claim", "claimable", "available", "claimed", "participated", "checked_in", "is_claimed",
+             "title", "name", "date", "day", "progress", "target", "count", "total", "sort", "level")
+ID_KEYS = ("record_id", "claim_id", "participation_id", "checkin_id", "welfare_id", "gift_id", "task_id", "id")
+CLAIMABLE_WORDS = ("available", "claimable", "pending", "unclaimed", "not_claimed", "open", "active", "ready", "can_claim", "todo", "unfinished")
+
+
+def safe_item(item):
+    out = {}
+    if isinstance(item, dict):
+        for key in SAFE_KEYS:
+            val = item.get(key)
+            if isinstance(val, (int, float, bool)) or (isinstance(val, str) and len(val) <= 30):
+                out[key] = val
+    return out
+
+
+def describe_data(data, depth=0):
+    if depth > 3:
+        return type(data).__name__
+    if isinstance(data, dict):
+        parts = [f"keys={sorted(data.keys())}"]
+        for key, val in data.items():
+            if isinstance(val, list):
+                parts.append(f"{key}: list len={len(val)}")
+                for item in val[:3]:
+                    if isinstance(item, dict):
+                        parts.append(f"  item keys={sorted(item.keys())} safe={safe_item(item)}")
+                    else:
+                        parts.append(f"  item type={type(item).__name__}")
+            elif isinstance(val, dict):
+                parts.append(f"{key}: dict keys={sorted(val.keys())} safe={safe_item(val)}")
+            elif key in SAFE_KEYS and (isinstance(val, (int, float, bool)) or (isinstance(val, str) and len(val) <= 30)):
+                parts.append(f"{key}={val}")
+        return " | ".join(parts)[:1200]
+    if isinstance(data, list):
+        parts = [f"list len={len(data)}"]
+        for item in data[:3]:
+            if isinstance(item, dict):
+                parts.append(f"item keys={sorted(item.keys())} safe={safe_item(item)}")
+            else:
+                parts.append(f"item type={type(item).__name__}")
+        return " | ".join(parts)[:1200]
+    return f"type={type(data).__name__}"
+
+
+def claimable_hint(item):
+    if not isinstance(item, dict):
+        return False
+    for key in ("can_claim", "claimable", "available"):
+        if item.get(key) is True:
+            return True
+    for key in ("status", "state"):
+        val = item.get(key)
+        if isinstance(val, str) and val.lower() in CLAIMABLE_WORDS:
+            return True
+    if item.get("claimed") is False or item.get("is_claimed") is False or item.get("participated") is False or item.get("checked_in") is False:
+        return True
+    return False
+
+
+def collect_candidates(data, depth=0, out=None):
+    if out is None:
+        out = []
+    if depth > 4:
+        return out
+    if isinstance(data, dict):
+        rid = ""
+        for key in ID_KEYS:
+            val = data.get(key)
+            if isinstance(val, (int, float)) and val > 0:
+                rid = str(int(val))
+                break
+            if isinstance(val, str) and val.isdigit() and int(val) > 0:
+                rid = val
+                break
+        if rid and all(c[0] != rid for c in out):
+            out.append((rid, claimable_hint(data), safe_item(data)))
+        for val in data.values():
+            if isinstance(val, (dict, list)):
+                collect_candidates(val, depth + 1, out)
+    elif isinstance(data, list):
+        for item in data[:20]:
+            collect_candidates(item, depth + 1, out)
+    return out
+
+
 class Runner:
     def __init__(self, api, uid, target, max_rounds, cooldown, max_fail=3):
         self.api = api
@@ -249,6 +340,7 @@ class Runner:
         self.today_baseline = 0
         self.record_cache = {}
         self.deny_reasons = {}
+        self.candidates = list(AD_CANDIDATES)
 
     def send_events(self, events):
         try:
@@ -261,20 +353,26 @@ class Runner:
             log(f"[事件] 上报异常 {e}")
             return {}
 
-    def ad_round(self, slot, ad_type, scene, page_code, ecpm, business_id):
+    def ad_round(self, slot, ad_type, scene, page_code, ecpm, business_id, extra=None):
+        body = {
+            "scene": scene,
+            "business_id": business_id,
+            "decision_id": "display-" + uuid.uuid4().hex,
+        }
+        if extra:
+            for key, val in extra.items():
+                if key not in body:
+                    body[key] = val
+            log(f"[广告调试] scene={scene} 附带额外参数 {sorted(extra.keys())}（候选，未实测）")
         try:
-            resp = self.api.call("/app/ads/display-decisions", "POST", {
-                "scene": scene,
-                "business_id": business_id,
-                "decision_id": "display-" + uuid.uuid4().hex,
-            })
+            resp = self.api.call("/app/ads/display-decisions", "POST", body)
         except Exception as e:
             return {"status": f"exc {e}", "reason": ""}
         data = resp.get("data") if isinstance(resp, dict) else None
         if not isinstance(data, dict) or not data.get("allowed"):
             reason = data.get("reason", "") if isinstance(data, dict) else resp.get("message", "")
             if reason not in self.deny_reasons:
-                log(f"[广告调试] scene={scene} 被拒 code={resp.get('code')} data={json.dumps(data, ensure_ascii=False)[:400]}")
+                log(f"[广告调试] scene={scene} page_code={page_code} business_id={business_id} 被拒 code={resp.get('code')} data={json.dumps(data, ensure_ascii=False)[:400]}")
             return {"status": "deny", "reason": reason, "scene": scene, "code": resp.get("code"),
                     "wait_hint": extract_wait_hint(data), "data": data if isinstance(data, dict) else {}}
         decision_id = data.get("decision_id", "")
@@ -314,37 +412,46 @@ class Runner:
             except Exception:
                 pass
 
-    def find_record_id(self, data, depth=0):
-        if depth > 4:
-            return ""
-        if isinstance(data, dict):
-            for key in ("record_id", "claim_id", "participation_id", "checkin_id", "task_id", "id"):
-                val = data.get(key)
-                if isinstance(val, (int, float)) and val > 0:
-                    return str(int(val))
-                if isinstance(val, str) and val.isdigit():
-                    return val
-            for val in data.values():
-                found = self.find_record_id(val, depth + 1)
-                if found:
-                    return found
-        elif isinstance(data, list):
-            for item in data[:5]:
-                found = self.find_record_id(item, depth + 1)
-                if found:
-                    return found
-        return ""
+    def try_claim_posts(self, kind, rid):
+        attempts = [
+            (f"/app/{kind}/{rid}/claim", {}),
+            (f"/app/{kind}/claim/{rid}", {}),
+            (f"/app/{kind}/{rid}/join", {}),
+            (f"/app/{kind}/{rid}/participate", {}),
+            (f"/app/{kind}/claim", {"id": int(rid)}),
+            (f"/app/{kind}/claim", {f"{kind}_id": int(rid)}),
+        ]
+        if kind == "gift":
+            attempts = [
+                (f"/app/gift/{rid}/checkin", {}),
+                (f"/app/gift/checkin/{rid}", {}),
+                (f"/app/gift/{rid}/claim", {}),
+                ("/app/gift/checkin", {"id": int(rid)}),
+                ("/app/gift/claim", {"id": int(rid)}),
+                (f"/app/gift/{rid}/join", {}),
+            ]
+        for path, body in attempts:
+            try:
+                resp = self.api.call(path, "POST", body)
+            except Exception as e:
+                log(f"[记录] POST {path} 异常 {e}（候选端点，未实测）")
+                continue
+            code = resp.get("code")
+            log(f"[记录] POST {path} body_keys={sorted(body.keys())} code={code} {str(resp.get('message', ''))[:60]}（候选端点，未实测）")
+            if code == 0:
+                log(f"[记录] {kind} POST 成功 {path} data结构 {describe_data(resp.get('data'))}")
+                ids = [c[0] for c in collect_candidates(resp.get("data"))]
+                return ids
+            human_sleep(0.5, 1.5)
+        return []
 
     def prepare_record(self, kind):
         if kind in self.record_cache:
             return self.record_cache[kind]
-        if kind == "welfare":
-            gets = ["/app/welfare", "/app/welfare/list", "/app/welfare/tasks", "/app/welfare/claims", "/app/welfare/records"]
-            posts = ["/app/welfare/join", "/app/welfare/participate", "/app/welfare/records", "/app/welfare/claim"]
-        else:
-            gets = ["/app/gift", "/app/gift/list", "/app/gift/checkin", "/app/checkin", "/app/check-in"]
-            posts = ["/app/gift/checkin", "/app/gift/join", "/app/gift/participate", "/app/checkin", "/app/check-in"]
-        found_id = ""
+        gets = [f"/app/{kind}", f"/app/{kind}/list"]
+        if kind == "gift":
+            gets.append("/app/checkin")
+        candidates = []
         for path in gets:
             try:
                 resp = self.api.call(path, "GET")
@@ -352,32 +459,73 @@ class Runner:
                 log(f"[记录] GET {path} 异常 {e}（候选端点，未实测）")
                 continue
             code = resp.get("code")
-            log(f"[记录] GET {path} code={code} {str(resp.get('message', ''))[:60]}（候选端点，未实测）")
+            log(f"[记录] GET {path} code={code} {str(resp.get('message', ''))[:60]}")
             if code == 0:
-                found_id = self.find_record_id(resp.get("data"))
-                if found_id:
-                    log(f"[记录] {kind} 列表里找到记录 id={found_id}")
-                    break
-            human_sleep(1, 3)
-        for path in posts:
-            body = {"id": int(found_id)} if found_id else {}
-            try:
-                resp = self.api.call(path, "POST", body)
-            except Exception as e:
-                log(f"[记录] POST {path} 异常 {e}（候选端点，未实测）")
+                log(f"[记录] {kind} data结构 {describe_data(resp.get('data'))}")
+                candidates = collect_candidates(resp.get("data"))
+                log(f"[记录] {kind} 提取候选 id={[c[0] for c in candidates]} 可领取标记={[c[0] for c in candidates if c[1]]}")
+                break
+            human_sleep(0.5, 1.5)
+        ids = []
+        for rid, hint, _safe in candidates:
+            if rid not in ids:
+                ids.append(rid)
+        claim_tried = 0
+        for rid, hint, _safe in candidates:
+            if not hint or claim_tried >= 2:
                 continue
-            code = resp.get("code")
-            log(f"[记录] POST {path} code={code} {str(resp.get('message', ''))[:60]}（候选端点，未实测）")
-            if code == 0:
-                rid = self.find_record_id(resp.get("data")) or found_id
-                if rid:
-                    log(f"[记录] {kind} 记录已创建/参与 id={rid}，广告 business_id 用它")
-                    self.record_cache[kind] = rid
-                    return rid
-            human_sleep(1, 3)
-        log(f"[记录] {kind} 没找到能创建记录的端点，仍用默认 business_id 试")
-        self.record_cache[kind] = found_id
-        return found_id
+            claim_tried += 1
+            log(f"[记录] {kind} id={rid} 状态像可领取/可参与，试 POST 建记录")
+            for new_id in self.try_claim_posts(kind, rid):
+                if new_id not in ids:
+                    ids.insert(0, new_id)
+        if not candidates:
+            posts = [f"/app/{kind}/join", f"/app/{kind}/participate", f"/app/{kind}/claim"]
+            if kind == "gift":
+                posts = ["/app/gift/checkin", "/app/gift/join", "/app/gift/claim"]
+            for path in posts:
+                try:
+                    resp = self.api.call(path, "POST", {})
+                except Exception as e:
+                    log(f"[记录] POST {path} 异常 {e}（候选端点，未实测）")
+                    continue
+                code = resp.get("code")
+                log(f"[记录] POST {path} code={code} {str(resp.get('message', ''))[:60]}（候选端点，未实测）")
+                if code == 0:
+                    log(f"[记录] {kind} POST 成功 {path} data结构 {describe_data(resp.get('data'))}")
+                    for new_id in [c[0] for c in collect_candidates(resp.get("data"))]:
+                        if new_id not in ids:
+                            ids.append(new_id)
+                    break
+                human_sleep(0.5, 1.5)
+        ids = ids[:6]
+        if ids:
+            log(f"[记录] {kind} 真实候选 id={ids}，优先用 {kind}_<id> 试广告")
+        else:
+            log(f"[记录] {kind} 没提取到真实 id，仍用默认 business_id 试")
+        self.record_cache[kind] = ids
+        return ids
+
+    def build_dynamic_candidates(self):
+        if _env_scenes:
+            log("[应变] MLT_AD_SCENES 已设置，按环境变量候选试，不插入动态记录组合")
+            return
+        dyn = []
+        record_ids = {}
+        for kind in ("welfare", "gift"):
+            ids = self.prepare_record(kind)
+            record_ids[kind] = ids
+            for rid in ids[:5]:
+                dyn.append((f"{kind}_{rid}", kind, rid))
+        for kind in ("welfare", "gift"):
+            ids = record_ids.get(kind) or []
+            if ids:
+                dyn.append(("timed_interstitial", kind, ids[0]))
+                dyn.append(("page_enter", kind, ids[0]))
+        if dyn:
+            rest = [c for c in AD_CANDIDATES if c[0] not in ("welfare_1", "gift_1")]
+            self.candidates = dyn + rest
+            log(f"[应变] 动态候选优先：{[(c[0], c[1], c[2]) for c in dyn]}，共 {len(self.candidates)} 个组合")
 
     def do_sign_in(self):
         try:
@@ -524,9 +672,10 @@ class Runner:
         random.shuffle(tasks)
         for fn in tasks:
             fn()
-            human_sleep(3, 14)
+            human_sleep(2, 6)
         if self.today_earned >= 0:
             self.do_makeup()
+            self.build_dynamic_candidates()
         consec_deny = 0
         no_article_streak = 0
         session_deadline = time.time() + int(os.environ.get("MLT_MAX_MINUTES", "150")) * 60
@@ -545,16 +694,18 @@ class Runner:
                     log(f"[风控] 运行中出现新负变动（余额 {bal} 今日 {today}，基线 今日 {self.today_baseline} 余额 {self.start_balance}），疑似新一轮资金更正，立即停刷广告")
                     break
                 self.check_health()
-            combo = self.working_combo or AD_CANDIDATES[self.cand_idx]
-            scene, page_code, biz_kind = combo
+            combo = self.working_combo or self.candidates[self.cand_idx]
+            scene, page_code, biz_kind = combo[0], combo[1], combo[2]
+            extra = combo[3] if len(combo) > 3 else None
+            searching = not self.working_combo
             article_id = None
             if biz_kind == "article" or page_code == "article":
                 article_id = self.pick_article_id()
                 if not article_id:
                     no_article_streak += 1
-                    if not self.working_combo and self.cand_idx + 1 < len(AD_CANDIDATES):
+                    if not self.working_combo and self.cand_idx + 1 < len(self.candidates):
                         self.cand_idx += 1
-                        nxt = AD_CANDIDATES[self.cand_idx]
+                        nxt = self.candidates[self.cand_idx]
                         log(f"[应变] 拿不到文章 id，跳过组合 scene={scene} page_code={page_code}，换下一个候选：scene={nxt[0]} page_code={nxt[1]}")
                         continue
                     if no_article_streak >= 3:
@@ -567,12 +718,12 @@ class Runner:
                     self.api.call(f"/app/reading/{article_id}", "GET")
                 except Exception:
                     pass
-                dwell = random.uniform(28, 85)
+                dwell = random.uniform(3, 8) if searching else random.uniform(28, 85)
                 log(f"[阅读] 停留 {int(dwell)}s 后退出")
                 time.sleep(dwell)
-                business_id = article_id
+                business_id = article_id if biz_kind == "article" else biz_kind
             else:
-                dwell = random.uniform(6, 22)
+                dwell = random.uniform(3, 8) if searching else random.uniform(6, 22)
                 log(f"[浏览] {page_code} 页停留 {int(dwell)}s")
                 time.sleep(dwell)
                 if biz_kind == "date":
@@ -581,14 +732,7 @@ class Runner:
                     business_id = str(int(time.time()))
                 else:
                     business_id = biz_kind
-            for kind in ("welfare", "gift"):
-                if scene.startswith(kind + "_"):
-                    rid = self.prepare_record(kind)
-                    if rid:
-                        business_id = rid
-                        scene = f"{kind}_{rid}"
-                    break
-            ad = self.ad_round(SLOT_INTER, "interstitial", scene, page_code, pick_ecpm(), business_id)
+            ad = self.ad_round(SLOT_INTER, "interstitial", scene, page_code, pick_ecpm(), business_id, extra)
             self.rounds += 1
             if ad.get("status") == "settled":
                 reward = ad.get("reward_amount", 0) or 0
@@ -617,12 +761,12 @@ class Runner:
                 if not self.working_combo:
                     self.cand_idx += 1
                     self.risk_retries = 0
-                    if self.cand_idx >= len(AD_CANDIDATES):
-                        log(f"[任务] {len(AD_CANDIDATES)} 个候选组合全部试完均未结算，熔断停刷（签到阅读已完成）")
+                    if self.cand_idx >= len(self.candidates):
+                        log(f"[任务] {len(self.candidates)} 个候选组合全部试完均未结算，熔断停刷（签到阅读已完成）")
                         break
-                    nxt = AD_CANDIDATES[self.cand_idx]
+                    nxt = self.candidates[self.cand_idx]
                     log(f"[应变] 组合 scene={scene} page_code={page_code} 不可用，换下一个候选：scene={nxt[0]} page_code={nxt[1]}")
-                    human_sleep(15, 45)
+                    human_sleep(3, 8)
                     continue
                 consec_deny += 1
                 if consec_deny >= self.max_fail:
