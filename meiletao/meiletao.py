@@ -156,8 +156,39 @@ def build_event(uid, kind, decision_id, slot, ad_type, scene, page_code, ecpm, l
     return ev
 
 
+SCENE_CANDIDATES = [s.strip() for s in os.environ.get(
+    "MLT_AD_SCENES",
+    "article_exit,timed_interstitial,timer_interstitial,scheduled_interstitial,home_timed_interstitial",
+).split(",") if s.strip()]
+
+
+def human_sleep(lo, hi):
+    time.sleep(random.uniform(lo, hi))
+
+
+def pick_ecpm():
+    return max(3000, min(42000, int(random.lognormvariate(9.55, 0.45))))
+
+
+def extract_wait_hint(data):
+    if not isinstance(data, dict):
+        return 0
+    for key in ("retry_after", "retry_after_seconds", "wait_seconds", "cooldown_seconds", "next_in_seconds"):
+        val = data.get(key)
+        if isinstance(val, (int, float)) and val > 0:
+            return min(int(val), 3600)
+    for key in ("next_allowed_at", "next_at", "retry_at"):
+        val = data.get(key)
+        if isinstance(val, (int, float)) and val > 0:
+            ts = val / 1000 if val > 10_000_000_000 else val
+            wait = int(ts - time.time())
+            if 0 < wait <= 3600:
+                return wait
+    return 0
+
+
 class Runner:
-    def __init__(self, api, uid, target, max_rounds, cooldown, max_fail=10):
+    def __init__(self, api, uid, target, max_rounds, cooldown, max_fail=3):
         self.api = api
         self.uid = uid
         self.target = target
@@ -167,6 +198,10 @@ class Runner:
         self.today_earned = 0
         self.session_total = 0
         self.rounds = 0
+        self.scene_idx = 0
+        self.working_scene = None
+        self.start_balance = None
+        self.deny_reasons = {}
 
     def send_events(self, events):
         try:
@@ -189,25 +224,29 @@ class Runner:
         except Exception as e:
             return {"status": f"exc {e}", "reason": ""}
         data = resp.get("data") if isinstance(resp, dict) else None
-        if self.rounds < 2:
-            log(f"[广告调试] display-decisions code={resp.get('code')} data={json.dumps(data, ensure_ascii=False)[:300]}")
         if not isinstance(data, dict) or not data.get("allowed"):
             reason = data.get("reason", "") if isinstance(data, dict) else resp.get("message", "")
-            return {"status": "deny", "reason": reason}
+            if reason not in self.deny_reasons:
+                log(f"[广告调试] scene={scene} 被拒 code={resp.get('code')} data={json.dumps(data, ensure_ascii=False)[:400]}")
+            return {"status": "deny", "reason": reason, "scene": scene,
+                    "wait_hint": extract_wait_hint(data), "data": data if isinstance(data, dict) else {}}
         decision_id = data.get("decision_id", "")
         load_id = uuid.uuid4().hex
         started = int(time.time() * 1000)
         result = None
         try:
             self.send_events([build_event(self.uid, "requested", decision_id, slot, ad_type, scene, page_code, ecpm, load_id, started, False)])
-            time.sleep(random.uniform(0.9, 1.3))
+            human_sleep(1.2, 3.5)
             self.send_events([
                 build_event(self.uid, "loaded", decision_id, slot, ad_type, scene, page_code, ecpm, load_id, started, True),
+            ])
+            human_sleep(0.4, 1.6)
+            self.send_events([
                 build_event(self.uid, "shown", decision_id, slot, ad_type, scene, page_code, ecpm, load_id, started, True),
             ])
-            time.sleep(random.uniform(1.8, 2.7))
+            human_sleep(4.5, 11.0)
             self.send_events([build_event(self.uid, "closed", decision_id, slot, ad_type, scene, page_code, ecpm, load_id, started, False)])
-            time.sleep(0.6)
+            human_sleep(0.8, 2.4)
             resp = self.api.call("/app/ads/impression", "POST", {
                 "owner_user_id": self.uid,
                 "event_id": decision_id,
@@ -278,7 +317,7 @@ class Runner:
                 continue
             date = day.get("date", "")
             log(f"[补签] 尝试 {date}")
-            ad = self.ad_round(SLOT_INTER, "interstitial", "signin_makeup", "sign_in", random.randint(4000, 8999), date)
+            ad = self.ad_round(SLOT_INTER, "interstitial", "signin_makeup", "sign_in", pick_ecpm(), date)
             resp = self.api.call("/app/sign-in/makeup", "POST", {
                 "sign_date": date,
                 "ad_request_id": ad.get("_decision_id", ""),
@@ -361,55 +400,99 @@ class Runner:
         self.check_health()
         wallet = self.api.wallet()
         self.today_earned = wallet.get("today_earned", 0) or 0
-        log(f"[钱包] 今日 {self.today_earned} 余额 {wallet.get('balance', 0)} 目标 {self.target}")
-        self.do_sign_in()
-        self.do_reg_reward()
-        self.do_makeup()
-        self.do_reading()
-        fail_streak = 0
-        consec_fail = 0
+        self.start_balance = wallet.get("balance", 0) or 0
+        log(f"[钱包] 今日 {self.today_earned} 余额 {self.start_balance} 目标 {self.target}")
+        if self.today_earned < 0 and os.environ.get("MLT_FORCE_AD", "") == "1":
+            log("[风控] 今日收益为负但 MLT_FORCE_AD=1，强制试刷（风险自担，盯日志）")
+            self.today_earned = 0
+        elif self.today_earned < 0:
+            log("[风控] 今日收益为负，疑似平台资金更正追扣，本次只做签到阅读，不刷广告，避免再被扣；想强制试刷设 MLT_FORCE_AD=1")
+        tasks = [self.do_sign_in, self.do_reg_reward, self.do_reading]
+        random.shuffle(tasks)
+        for fn in tasks:
+            fn()
+            human_sleep(3, 14)
+        if self.today_earned >= 0:
+            self.do_makeup()
+        consec_deny = 0
         no_article_streak = 0
-        while self.today_earned + self.session_total < self.target:
+        session_deadline = time.time() + int(os.environ.get("MLT_MAX_MINUTES", "150")) * 60
+        while self.today_earned >= 0 and self.today_earned + self.session_total < self.target:
             if self.max_rounds and self.rounds >= self.max_rounds:
                 log(f"[任务] 已达本轮上限 {self.max_rounds} 轮，收工")
                 break
+            if time.time() > session_deadline:
+                log("[任务] 已达单次运行时长上限，收工（拟真：真人不会连刷几小时）")
+                break
+            if self.rounds and self.rounds % random.randint(4, 7) == 0:
+                w = self.api.wallet()
+                bal = w.get("balance", 0) or 0
+                today = w.get("today_earned", 0) or 0
+                if today < 0 or bal < self.start_balance + self.session_total - 500:
+                    log(f"[风控] 余额/今日收益异常（余额 {bal} 今日 {today}），疑似资金更正，立即停刷广告")
+                    break
+                self.check_health()
             article_id = self.pick_article_id()
             if not article_id:
                 no_article_streak += 1
-                if no_article_streak >= 5:
-                    log("[任务] 连续 5 次拿不到文章 id，暂停任务（网络可能不通）")
+                if no_article_streak >= 3:
+                    log("[任务] 连续 3 次拿不到文章 id，暂停任务（网络可能不通）")
                     break
-                log(f"[网络] 本轮无文章 id（第 {no_article_streak}/5 次），60s 后重试")
-                time.sleep(60)
+                human_sleep(40, 90)
                 continue
             no_article_streak = 0
-            round_start = time.time()
-            ad = self.ad_round(SLOT_INTER, "interstitial", "article_exit", "article", random.randint(12000, 36499), article_id)
+            try:
+                self.api.call(f"/app/reading/{article_id}", "GET")
+            except Exception:
+                pass
+            dwell = random.uniform(28, 85)
+            log(f"[阅读] 停留 {int(dwell)}s 后退出")
+            time.sleep(dwell)
+            scene = self.working_scene or SCENE_CANDIDATES[min(self.scene_idx, len(SCENE_CANDIDATES) - 1)]
+            ad = self.ad_round(SLOT_INTER, "interstitial", scene, "article", pick_ecpm(), article_id)
             self.rounds += 1
             if ad.get("status") == "settled":
                 reward = ad.get("reward_amount", 0) or 0
                 self.session_total += reward
-                fail_streak = 0
-                consec_fail = 0
+                consec_deny = 0
+                if not self.working_scene:
+                    self.working_scene = scene
+                    log(f"[广告] scene={scene} 可用，后续固定用它")
                 log(f"[广告] #{self.rounds} 到账 +{reward} ｜本次 {self.session_total} ｜今日≈{self.today_earned + self.session_total}")
             else:
-                fail_streak += 1
-                consec_fail += 1
-                log(f"[广告] #{self.rounds} {ad.get('status', 'deny')} {ad.get('reason', '')}")
-                if consec_fail >= self.max_fail:
-                    log(f"[任务] 广告连续失败 {consec_fail} 轮仍未结算，停止刷广告，避免死循环")
+                consec_deny += 1
+                reason = ad.get("reason", "") or ""
+                self.deny_reasons[reason] = self.deny_reasons.get(reason, 0) + 1
+                log(f"[广告] #{self.rounds} scene={scene} {ad.get('status', 'deny')} {reason}")
+                if "定时" in reason and not self.working_scene and self.scene_idx < len(SCENE_CANDIDATES) - 1:
+                    self.scene_idx += 1
+                    log(f"[应变] 普通插屏被拒，换定时类 scene 候选：{SCENE_CANDIDATES[self.scene_idx]}（未实测，首跑验证）")
+                    consec_deny = 0
+                    human_sleep(20, 60)
+                    continue
+                if ad.get("wait_hint"):
+                    log(f"[应变] 服务端提示等待 {ad['wait_hint']}s，照做")
+                    time.sleep(ad["wait_hint"] + random.uniform(5, 30))
+                    consec_deny = 0
+                    continue
+                if any(k in reason for k in ("频繁", "稍后", "上限", "风控", "异常")):
+                    log("[应变] 命中风控类拒绝，降速长歇")
+                    human_sleep(600, 1200)
+                    consec_deny = 0
+                    continue
+                if consec_deny >= self.max_fail:
+                    log(f"[任务] 广告连续被拒 {consec_deny} 轮，快速熔断停刷（签到阅读已完成），不傻等冷却")
                     break
-                if fail_streak >= 5:
-                    log("[节流] 连续失败，暂停 45s 并复查风控")
-                    self.api.wallet()
-                    self.check_health()
-                    time.sleep(45)
-                    fail_streak = 0
-            wait = self.cooldown + random.randint(0, 19) - (time.time() - round_start)
-            if wait > 0 and self.today_earned + self.session_total < self.target:
+                human_sleep(90, 240)
+                continue
+            if self.today_earned + self.session_total < self.target:
                 if not self.max_rounds or self.rounds < self.max_rounds:
-                    log(f"[冷却] {int(wait)}s")
-                    time.sleep(wait)
+                    gap = random.uniform(self.cooldown, self.cooldown * 1.9)
+                    if random.random() < 0.12:
+                        gap += random.uniform(300, 900)
+                        log("[拟真] 随机长歇一会儿")
+                    log(f"[间隔] {int(gap)}s")
+                    time.sleep(gap)
         wallet = self.api.wallet()
         log(f"[收工] 本次 +{self.session_total} 今日 {wallet.get('today_earned', 0)} 余额 {wallet.get('balance', 0)} 共 {self.rounds} 轮")
         return True
@@ -476,10 +559,10 @@ def save_accounts(accounts):
 
 
 def main():
-    target = int(os.environ.get("MLT_TARGET", "140000"))
-    max_rounds = int(os.environ.get("MLT_MAX_ROUNDS", "0"))
-    cooldown = int(os.environ.get("MLT_COOLDOWN", "185"))
-    max_fail = int(os.environ.get("MLT_MAX_FAIL", "10"))
+    target = int(os.environ.get("MLT_TARGET", "30000"))
+    max_rounds = int(os.environ.get("MLT_MAX_ROUNDS", "40"))
+    cooldown = int(os.environ.get("MLT_COOLDOWN", "240"))
+    max_fail = int(os.environ.get("MLT_MAX_FAIL", "3"))
     default_device = os.environ.get("MLT_DEVICE_ID", "").strip()
     accounts = parse_accounts() or load_saved_accounts()
     phone = os.environ.get("MLT_PHONE", "").strip()
