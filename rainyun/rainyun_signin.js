@@ -65,29 +65,39 @@ function inPageModalText() {
   return m ? (m.innerText || '').replace(/\s+/g, ' ').trim() : '';
 }
 function inPageCardState() {
+  const clean = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
   const all = Array.prototype.slice.call(document.querySelectorAll('div,li,tr,section'));
   const cards = all.filter(function (e) {
     const t = e.textContent || '';
-    return t.indexOf('每日签到') >= 0 && t.length < 260;
+    return t.indexOf('每日签到') >= 0 && t.length < 600;
   });
   cards.sort(function (a, b) { return (a.textContent || '').length - (b.textContent || '').length; });
-  const card = cards[0];
-  if (!card) return { found: false };
-  const txt = (card.textContent || '').replace(/\s+/g, ' ').trim();
+  const card = cards[cards.length - 1];
+  const btnTexts = ['去签到', '立即签到', '签到', '领取奖励', '立即领取', '领取', '去完成'];
+  const findBtn = function (root) {
+    const c = Array.prototype.slice.call(root.querySelectorAll('span,a,button,div'));
+    let best = null;
+    for (let i = 0; i < c.length; i++) {
+      const t = clean(c[i].textContent);
+      if (btnTexts.indexOf(t) < 0) continue;
+      const r = c[i].getBoundingClientRect();
+      if (r.width <= 5 || r.height <= 5) continue;
+      const area = r.width * r.height;
+      if (!best || area < best[3]) best = [r.left + r.width / 2, r.top + r.height / 2, t, area];
+    }
+    return best ? best.slice(0, 3) : null;
+  };
+  const pageBtns = Array.prototype.slice.call(document.querySelectorAll('a,button'))
+    .map(function (e) { return clean(e.textContent); }).filter(function (t) { return t && t.length <= 12; })
+    .filter(function (t, i, a) { return a.indexOf(t) === i; }).slice(0, 30);
+  if (!card) return { found: false, pageBtns: pageBtns, body: clean(document.body.innerText).slice(0, 300) };
+  const txt = clean(card.textContent);
+  const bind = txt.match(/需绑定[^，。；\s]{0,12}/);
   return {
-    found: true, text: txt.slice(0, 120),
-    done: /已完成|已领取|明天再来/.test(txt),
-    badge: (function () {
-      const c = Array.prototype.slice.call(card.querySelectorAll('span,a,button'));
-      for (let i = 0; i < c.length; i++) {
-        const t = (c[i].textContent || '').trim();
-        if (t === '去签到' || t === '签到' || t === '领取奖励' || t === '立即签到') {
-          const r = c[i].getBoundingClientRect();
-          if (r.width > 5 && r.height > 5) return [r.left + r.width / 2, r.top + r.height / 2, t];
-        }
-      }
-      return null;
-    })(),
+    found: true, text: txt.slice(0, 300), bind: bind ? bind[0] : '',
+    done: /已完成|已领取|已签到|明天再来/.test(txt),
+    badge: findBtn(card) || findBtn(document.body),
+    pageBtns: pageBtns,
   };
 }
 function inPageRewardOption(kind) {
@@ -118,10 +128,31 @@ function ensureDisplay() {
   if (process.env.DISPLAY) return true;
   const which = (b) => { try { return spawnSync('which', [b]).status === 0; } catch (e) { return false; } };
   if (!which('Xvfb') || !which('chromium')) {
+    const run = function (cmd, args, timeout) {
+      const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeout || 600000 });
+      const out = String((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-8).join(' | ');
+      info('安装命令 ' + cmd + ' ' + args.join(' ') + ' 退出码 ' + r.status + (out ? ' 输出尾部：' + out.slice(0, 500) : ''));
+      return r.status === 0;
+    };
     try {
-      info('缺少 chromium/xvfb，尝试 apk 安装（Cap 有头模式需要）');
-      spawnSync('apk', ['add', '--no-cache', 'chromium', 'xvfb'], { stdio: 'ignore', timeout: 300000 });
-    } catch (e) { }
+      if (which('apt-get')) {
+        info('缺少 chromium/xvfb，容器为 Debian 系，尝试 apt-get 安装（Cap 有头模式需要）');
+        run('apt-get', ['update'], 300000);
+        run('apt-get', ['install', '-y', '--no-install-recommends', 'chromium', 'xvfb', 'fonts-noto-cjk']);
+      } else if (which('apk')) {
+        info('缺少 chromium/xvfb，容器为 Alpine 系，尝试 apk 安装（Cap 有头模式需要）');
+        try {
+          const repo = fs.readFileSync('/etc/apk/repositories', 'utf8');
+          if (!/^[^#\n]*community/m.test(repo)) {
+            fs.writeFileSync('/etc/apk/repositories', repo.replace(/^#\s*(.*community.*)$/m, '$1'));
+            info('已启用 Alpine community 仓库（chromium 在 community）');
+          }
+        } catch (e) { warn('读/改 apk 仓库失败：' + e.message); }
+        run('apk', ['add', '--no-cache', 'chromium', 'xvfb', 'nss', 'freetype', 'harfbuzz', 'ttf-freefont']);
+      } else {
+        warn('容器里既无 apt-get 也无 apk，无法自动安装 chromium/xvfb');
+      }
+    } catch (e) { warn('安装 chromium/xvfb 异常：' + e.message); }
   }
   if (!which('Xvfb')) return false;
   try {
@@ -233,11 +264,22 @@ async function browserSignin() {
     });
     await sleep(600);
 
-    const st = await page.evaluate(inPageCardState);
-    dbg('签到卡片：' + JSON.stringify(st));
-    if (!st.found) return { done: false, reason: '页面上找不到「每日签到」卡片', points: await page.evaluate(inPagePoints) };
+    let st = await page.evaluate(inPageCardState);
+    for (let i = 0; i < 4 && st.found && !st.done && !st.badge; i++) {
+      await sleep(2500);
+      st = await page.evaluate(inPageCardState);
+    }
+    info('签到卡片文本：' + String(st.text || st.body || '').slice(0, 300));
+    if (!st.found) {
+      info('页面按钮一览：' + (st.pageBtns || []).join('、'));
+      return { done: false, reason: '页面上找不到「每日签到」卡片', points: await page.evaluate(inPagePoints) };
+    }
     if (st.done) return { done: true, already: true, modal: st.text, points: await page.evaluate(inPagePoints) };
-    if (!st.badge) return { done: false, reason: '卡片存在但无可点按钮：' + String(st.text || ''), points: await page.evaluate(inPagePoints) };
+    if (!st.badge) {
+      info('页面按钮一览：' + (st.pageBtns || []).join('、'));
+      const why = st.bind ? '雨云要求' + st.bind + '后才能签到（需手动绑定，脚本无法代绑）' : '卡片存在但无可点按钮';
+      return { done: false, reason: why + '：' + String(st.text || ''), points: await page.evaluate(inPagePoints) };
+    }
 
     dbg('点击「' + st.badge[2] + '」');
     await page.mouse.click(st.badge[0], st.badge[1]);
@@ -362,7 +404,7 @@ async function runAccount(acc, idx) {
 
 async function main() {
   log(C.b + '════════════════════════════════════════' + C.x);
-  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v2.1' + C.x);
+  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v2.2' + C.x);
   log(C.b + '════════════════════════════════════════' + C.x);
   const accounts = parseAccounts();
   if (!accounts.length) { err('未配置 rainyun_account，格式：手机号#密码'); process.exit(1); }
