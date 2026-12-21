@@ -141,35 +141,58 @@ function ensureDisplay() {
       if (which('apt-get')) {
         info('缺少 chromium/xvfb，容器为 Debian 系，尝试 apt-get 安装（Cap 有头模式需要）');
         run('dpkg', ['--configure', '-a'], 300000);
-        run('apt-get', ['install', '-f', '-y', '--no-install-recommends'], 600000);
+        run('apt-get', ['-o', 'Acquire::ForceIPv4=true', '-o', 'Acquire::http::Timeout=15', '-o', 'Acquire::https::Timeout=15', '-o', 'Acquire::Retries=3', 'install', '-f', '-y', '--no-install-recommends'], 600000);
+        const APT = ['-o', 'Acquire::ForceIPv4=true', '-o', 'Acquire::http::Timeout=15', '-o', 'Acquire::https::Timeout=15', '-o', 'Acquire::Retries=3'];
+        const probe = function (url) {
+          const r = spawnSync('curl', ['-4', '-s', '-o', '/dev/null', '--max-time', '20', '-w', '%{speed_download} %{http_code}', url], { encoding: 'utf8', timeout: 30000 });
+          const m = String(r.stdout || '').trim().split(' ');
+          const kbps = Math.round((Number(m[0]) || 0) / 1024);
+          info('探速 ' + url + ' -> ' + kbps + ' KB/s HTTP ' + (m[1] || '?'));
+          return kbps;
+        };
+        let mirrorKbps = 0;
+        let officialKbps = 0;
+        if (which('curl')) {
+          mirrorKbps = probe('https://mirrors.aliyun.com/debian/dists/bookworm/InRelease');
+          officialKbps = probe('https://deb.debian.org/debian/dists/bookworm/InRelease');
+        }
+        const useMirror = mirrorKbps > 0 && mirrorKbps >= officialKbps;
+        const bestKbps = Math.max(mirrorKbps, officialKbps);
+        if (bestKbps > 0 && bestKbps < 100) {
+          warn('apt 源探速仅 ' + bestKbps + ' KB/s，装 chromium 约150MB预计超25分钟；若仍装不上，备选改走 npmmirror 下 Playwright chromium（cdn.npmmirror.com）或 puppeteer browsers install 国内镜像');
+        }
         const srcFiles = ['/etc/apt/sources.list', '/etc/apt/sources.list.d/debian.sources'];
         const backups = [];
         let mirrored = false;
-        for (const f of srcFiles) {
-          try {
-            const orig = fs.readFileSync(f, 'utf8');
-            if (/deb\.debian\.org|security\.debian\.org|ftp\.debian\.org/.test(orig)) {
-              backups.push([f, orig]);
-              fs.writeFileSync(f, orig.replace(/(deb|security|ftp)\.debian\.org/g, 'mirrors.aliyun.com'));
-              mirrored = true;
-            }
-          } catch (e) { }
+        if (useMirror) {
+          for (const f of srcFiles) {
+            try {
+              const orig = fs.readFileSync(f, 'utf8');
+              if (/deb\.debian\.org|security\.debian\.org|ftp\.debian\.org/.test(orig)) {
+                backups.push([f, orig]);
+                fs.writeFileSync(f, orig.replace(/https?:\/\/(deb|security|ftp)\.debian\.org/g, 'https://mirrors.aliyun.com'));
+                mirrored = true;
+              }
+            } catch (e) { }
+          }
+          if (mirrored) info('apt 源已临时换阿里云镜像 https（ForceIPv4，失败自动回退官方源）');
+        } else {
+          info('探速官方源不慢于镜像，用官方源（ForceIPv4）');
         }
-        if (mirrored) info('apt 源已临时换阿里云镜像加速（失败自动回退官方源）');
-        let ok = run('apt-get', ['update'], 180000);
+        let ok = run('apt-get', APT.concat(['update']), 120000);
         if (!ok && mirrored) {
           for (const pair of backups) { try { fs.writeFileSync(pair[0], pair[1]); } catch (e) { } }
           info('镜像源 update 失败，已回退官方源重试');
-          ok = run('apt-get', ['update'], 300000);
+          ok = run('apt-get', APT.concat(['update']), 180000);
         }
         const pkgs = [];
         if (needChromium) pkgs.push('chromium');
         if (needXvfb) pkgs.push('xvfb');
         pkgs.push('fonts-wqy-microhei');
-        if (!run('apt-get', ['install', '-y', '--no-install-recommends'].concat(pkgs), 1800000)) {
+        if (!run('apt-get', APT.concat(['install', '-y', '--no-install-recommends']).concat(pkgs), 1800000)) {
           run('dpkg', ['--configure', '-a'], 300000);
-          run('apt-get', ['install', '-f', '-y', '--no-install-recommends'], 900000);
-          run('apt-get', ['install', '-y', '--no-install-recommends'].concat(pkgs), 1800000);
+          run('apt-get', APT.concat(['install', '-f', '-y', '--no-install-recommends']), 900000);
+          run('apt-get', APT.concat(['install', '-y', '--no-install-recommends']).concat(pkgs), 1800000);
         }
       } else if (which('apk')) {
         info('缺少 chromium/xvfb，容器为 Alpine 系，尝试 apk 安装（Cap 有头模式需要）');
@@ -436,7 +459,7 @@ async function runAccount(acc, idx) {
 
 async function main() {
   log(C.b + '════════════════════════════════════════' + C.x);
-  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v2.3' + C.x);
+  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v2.4' + C.x);
   log(C.b + '════════════════════════════════════════' + C.x);
   const accounts = parseAccounts();
   if (!accounts.length) { err('未配置 rainyun_account，格式：手机号#密码'); process.exit(1); }
