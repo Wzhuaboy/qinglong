@@ -1,22 +1,12 @@
 #!/usr/bin/env node
-// 微信交流群http://124.223.46.175:8099/
-/* -------------------------------------------------------------------------
- *  项目名称：雨云（每日签到 · 积分任务）
- *  脚本文件：rainyun_signin.js
- *  更新说明：
- *    2026-11-09  ：HTTP 登录 + 腾讯 TCaptcha 点选识别
- *    2026-12-01   v2.0 站点改用自建 Cap.js 人机验证，改为浏览器主链路
- * -------------------------------------------------------------------------
- *  Author : shuijiaojiao
- *  声明   : 仅供个人学习与技术研究，仅用于自己有权操作的账号，风险自负
- * -------------------------------------------------------------------------
- */
+
 'use strict';
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const https = require('https');
+const { spawn, spawnSync } = require('child_process');
 
 const API = 'https://api.v2.rainyun.com';
 const ORIGIN = 'https://app.rainyun.com';
@@ -49,12 +39,11 @@ function parseAccounts() {
 const PUSH = !!(env('rainyun_push', '') || env('RAINYUN_PUSH', ''));
 const REWARD = String(env('rainyun_reward', '500')).toLowerCase() === 'ticket' ? 'ticket' : '500';
 
-// ───────────────────────── 浏览器 ─────────────────────────
 function findChrome() {
   const cands = [
     process.env.YZ_CHROME, process.env.CHROME_PATH, process.env.PUPPETEER_EXECUTABLE_PATH,
+    '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
     '/ql/scripts/chrome/chrome-headless-shell-linux64/chrome-headless-shell',
-    '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ];
@@ -71,7 +60,6 @@ function resolveFile(names) {
   return null;
 }
 
-// 页面内工具（puppeteer 序列化注入，可安全使用单引号）
 function inPageModalText() {
   const m = document.querySelector('.daily-check-in') || document.querySelector('.modal.show');
   return m ? (m.innerText || '').replace(/\s+/g, ' ').trim() : '';
@@ -125,23 +113,41 @@ function inPagePoints() {
 
 let BROWSE = { browser: null, page: null, loggedAs: null, acc: null };
 
+let XVFB = null;
+function ensureDisplay() {
+  if (process.env.DISPLAY) return true;
+  const which = (b) => { try { return spawnSync('which', [b]).status === 0; } catch (e) { return false; } };
+  if (!which('Xvfb') || !which('chromium')) {
+    try {
+      info('缺少 chromium/xvfb，尝试 apk 安装（Cap 有头模式需要）');
+      spawnSync('apk', ['add', '--no-cache', 'chromium', 'xvfb'], { stdio: 'ignore', timeout: 300000 });
+    } catch (e) { }
+  }
+  if (!which('Xvfb')) return false;
+  try {
+    XVFB = spawn('Xvfb', [':99', '-screen', '0', '1366x900x24'], { stdio: 'ignore', detached: false });
+    process.env.DISPLAY = ':99';
+    return true;
+  } catch (e) { return false; }
+}
 async function launch() {
+  const headful = ensureDisplay();
   const bin = findChrome();
-  if (!bin) throw new Error('未找到 chrome / chrome-headless-shell');
+  if (!bin) throw new Error('未找到 chrome / chromium');
   let puppeteer;
   try { puppeteer = require('puppeteer-core'); }
   catch (e) { throw new Error('未找到 puppeteer-core（青龙请用 task 方式运行）'); }
+  const useHeadful = headful && !/headless-shell/.test(bin);
+  if (!useHeadful) warn('无有头环境，回退无头模式（Cap 可能判 automated_browser 并 403）');
   const browser = await puppeteer.launch({
     executablePath: bin,
-    headless: 'shell',
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
-      '--disable-background-timer-throttling', '--disable-blink-features=AutomationControlled',
+    headless: useHeadful ? false : 'shell',
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
       '--window-size=1366,900', '--lang=zh-CN'],
   });
   const page = await browser.newPage();
-  await page.setUserAgent(UA);
   await page.setViewport({ width: 1366, height: 900 });
-  info('浏览器就绪：' + path.basename(bin));
+  info('浏览器就绪：' + path.basename(bin) + (useHeadful ? '（有头 Xvfb）' : '（无头）'));
   return { browser, page, loggedAs: null, acc: null };
 }
 async function closeBrowser() {
@@ -149,13 +155,6 @@ async function closeBrowser() {
   BROWSE = { browser: null, page: null, loggedAs: null, acc: null };
 }
 
-/**
- * 浏览器登录：在页面内直接 fetch /user/login。
- * 这样可以绕开「表单登录被风控 + 手动注入 cookie 因 Domain 不匹配而失效」两件事：
- *   - 服务端下发的是 Domain=rainyun.com（无前导点），puppeteer setCookie 写成 .rainyun.com 时
- *     携带的 Cookie 头与站点 SPA 的预期不一致，会拿到 30002 需要登录；
- *   - 交给浏览器自己接收 Set-Cookie，属性、jar、SPA 的 localStorage 全部自然对齐。
- */
 async function browserLogin(acc) {
   const page = BROWSE.page;
   for (let i = 1; i <= 3; i++) {
@@ -189,9 +188,6 @@ async function browserLogin(acc) {
   return false;
 }
 
-/**
- * 走完签到 UI：点「去签到」→ 选奖励 → 等 Cap.js 自动完成 → 等结果
- */
 async function browserSignin() {
   const page = BROWSE.page;
   const submitBodies = [];
@@ -206,6 +202,15 @@ async function browserSignin() {
     } catch (e) { }
   };
   page.on('request', onReq);
+  page.on('response', async (r) => {
+    try {
+      if (r.request().method() === 'POST' && /api\.v2\.rainyun\.com\/user\/reward\/tasks/.test(r.url())) {
+        let t = '';
+        try { t = (await r.text()).slice(0, 200); } catch (e) { }
+        info('签到接口响应 HTTP ' + r.status() + ' ' + t);
+      }
+    } catch (e) { }
+  });
   try {
     let onReward = false;
     for (let i = 0; i < 3 && !onReward; i++) {
@@ -247,7 +252,6 @@ async function browserSignin() {
     await page.mouse.click(opt[0], opt[1]);
     await sleep(2500);
 
-    // Cap.js 一般会自动弹出并完成；若需要交互就点一下 widget
     let clicked = false;
     for (let i = 0; i < 14; i++) {
       const box = await page.evaluate(inPageCapWidgetBox);
@@ -283,7 +287,6 @@ async function browserSignin() {
   }
 }
 
-// 用浏览器上下文直接查任务状态（同一会话，最可靠）
 async function apiTasks() {
   return BROWSE.page.evaluate(async function (api) {
     const csrf = (document.cookie.split('; ').filter(function (c) { return c.indexOf('X-CSRF-Token=') === 0; })[0] || '').split('=')[1] || '';
@@ -301,7 +304,6 @@ async function apiMe() {
   }, API);
 }
 
-// ───────────────────────── 主流程 ─────────────────────────
 async function runAccount(acc, idx) {
   const label = '账号' + idx + ' ' + mask(acc.user);
   log(C.b + '━━━ ' + label + ' ━━━' + C.x);
@@ -340,7 +342,6 @@ async function runAccount(acc, idx) {
 
   if (!res.done) return { label, status: 'fail', reason: res.reason || '签到未完成', before };
 
-  // 回读确认
   const me2R = await apiMe();
   const after = me2R && Number(me2R.code) === 200 ? Number(me2R.data.Points || 0) : before;
   const t2R = await apiTasks();
@@ -361,7 +362,7 @@ async function runAccount(acc, idx) {
 
 async function main() {
   log(C.b + '════════════════════════════════════════' + C.x);
-  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v2.0' + C.x);
+  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v2.1' + C.x);
   log(C.b + '════════════════════════════════════════' + C.x);
   const accounts = parseAccounts();
   if (!accounts.length) { err('未配置 rainyun_account，格式：手机号#密码'); process.exit(1); }
