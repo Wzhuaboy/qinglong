@@ -39,9 +39,18 @@ function parseAccounts() {
 const PUSH = !!(env('rainyun_push', '') || env('RAINYUN_PUSH', ''));
 const REWARD = String(env('rainyun_reward', '500')).toLowerCase() === 'ticket' ? 'ticket' : '500';
 
+const BROWSER_DIR = env('rainyun_browser_dir', '') || (fs.existsSync('/ql/data') ? '/ql/data/rainyun-browser' : path.join(__dirname, '.rainyun-browser'));
+const PERSIST_CHROME = path.join(BROWSER_DIR, 'chrome-linux64', 'chrome');
+const CHROME_ZIP = path.join(BROWSER_DIR, 'chrome-linux64.zip');
+const CHROME_URLS = [
+  'https://cdn.npmmirror.com/binaries/chrome-for-testing/131.0.6778.204/linux64/chrome-linux64.zip',
+  'https://registry.npmmirror.com/-/binary/chrome-for-testing/131.0.6778.204/linux64/chrome-linux64.zip',
+  'https://storage.googleapis.com/chrome-for-testing-public/131.0.6778.204/linux64/chrome-linux64.zip',
+];
 function findChrome() {
   const cands = [
     process.env.YZ_CHROME, process.env.CHROME_PATH, process.env.PUPPETEER_EXECUTABLE_PATH,
+    PERSIST_CHROME,
     '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
     '/ql/scripts/chrome/chrome-headless-shell-linux64/chrome-headless-shell',
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -49,6 +58,37 @@ function findChrome() {
   ];
   for (const c of cands) { try { if (c && fs.existsSync(c)) return c; } catch (e) { } }
   return null;
+}
+function ensurePersistentChrome() {
+  if (process.platform !== 'linux') return null;
+  if (fs.existsSync(PERSIST_CHROME)) { info('浏览器已就绪（持久目录，免安装）：' + PERSIST_CHROME); return PERSIST_CHROME; }
+  info('首次运行：下载完整 Chrome 到持久目录 ' + BROWSER_DIR + '（只下这一次，以后免安装）');
+  try { fs.mkdirSync(BROWSER_DIR, { recursive: true }); } catch (e) { warn('建持久目录失败：' + e.message); return null; }
+  const which = (b) => { try { return spawnSync('which', [b]).status === 0; } catch (e) { return false; } };
+  let downloaded = false;
+  for (const url of CHROME_URLS) {
+    const t0 = Date.now();
+    let r;
+    if (which('curl')) r = spawnSync('curl', ['-4', '-L', '-C', '-', '--connect-timeout', '15', '--max-time', '600', '-o', CHROME_ZIP, url], { encoding: 'utf8', timeout: 620000, maxBuffer: 16 * 1024 * 1024 });
+    else if (which('wget')) r = spawnSync('wget', ['-4', '-c', '-T', '30', '-O', CHROME_ZIP, url], { encoding: 'utf8', timeout: 620000, maxBuffer: 16 * 1024 * 1024 });
+    else { warn('容器无 curl/wget，无法下载浏览器'); return null; }
+    let size = 0;
+    try { size = fs.statSync(CHROME_ZIP).size; } catch (e) { }
+    info('下载 ' + url.split('/')[2] + ' 退出码 ' + r.status + ' 大小 ' + Math.round(size / 1048576) + 'MB 耗时 ' + Math.round((Date.now() - t0) / 1000) + 's');
+    if (r.status === 0 && size > 100 * 1048576) { downloaded = true; break; }
+    warn('该源下载未完成，已下载部分保留在 ' + CHROME_ZIP + '，下次运行断点续传');
+  }
+  if (!downloaded) return null;
+  let r = which('unzip')
+    ? spawnSync('unzip', ['-o', '-q', CHROME_ZIP, '-d', BROWSER_DIR], { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 })
+    : spawnSync('python3', ['-m', 'zipfile', '-e', CHROME_ZIP, BROWSER_DIR], { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 });
+  if (r.status !== 0) { warn('解压失败：' + String(r.stderr || '').slice(0, 300)); return null; }
+  try { fs.chmodSync(PERSIST_CHROME, 0o755); } catch (e) { }
+  const v = spawnSync(PERSIST_CHROME, ['--version'], { encoding: 'utf8', timeout: 30000 });
+  if (v.status !== 0) { warn('持久 Chrome 无法运行（缺共享库？）：' + String(v.stderr || '').slice(0, 300)); return null; }
+  ok('持久 Chrome 就绪：' + String(v.stdout || '').trim() + '（以后运行零安装）');
+  try { fs.unlinkSync(CHROME_ZIP); } catch (e) { }
+  return PERSIST_CHROME;
 }
 function resolveFile(names) {
   const dirs = [__dirname, path.join(__dirname, '..', '主脚本'), path.join(__dirname, '..', '附带脚本'),
@@ -127,88 +167,6 @@ let XVFB = null;
 function ensureDisplay() {
   if (process.env.DISPLAY) return true;
   const which = (b) => { try { return spawnSync('which', [b]).status === 0; } catch (e) { return false; } };
-  const needXvfb = !which('Xvfb');
-  const needChromium = !which('chromium') && !which('chromium-browser');
-  if (needXvfb || needChromium) {
-    const run = function (cmd, args, timeout) {
-      const t0 = Date.now();
-      const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeout || 1800000, env: Object.assign({}, process.env, { DEBIAN_FRONTEND: 'noninteractive' }), maxBuffer: 64 * 1024 * 1024 });
-      const out = String((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-8).join(' | ');
-      info('安装命令 ' + cmd + ' ' + args.join(' ') + ' 退出码 ' + r.status + ' 耗时 ' + Math.round((Date.now() - t0) / 1000) + 's' + (out ? ' 输出尾部：' + out.slice(0, 500) : ''));
-      return r.status === 0;
-    };
-    try {
-      if (which('apt-get')) {
-        info('缺少 chromium/xvfb，容器为 Debian 系，尝试 apt-get 安装（Cap 有头模式需要）');
-        run('dpkg', ['--configure', '-a'], 300000);
-        run('apt-get', ['-o', 'Acquire::ForceIPv4=true', '-o', 'Acquire::http::Timeout=15', '-o', 'Acquire::https::Timeout=15', '-o', 'Acquire::Retries=3', 'install', '-f', '-y', '--no-install-recommends'], 600000);
-        const APT = ['-o', 'Acquire::ForceIPv4=true', '-o', 'Acquire::http::Timeout=15', '-o', 'Acquire::https::Timeout=15', '-o', 'Acquire::Retries=3'];
-        const probe = function (url) {
-          const r = spawnSync('curl', ['-4', '-s', '-o', '/dev/null', '--max-time', '20', '-w', '%{speed_download} %{http_code}', url], { encoding: 'utf8', timeout: 30000 });
-          const m = String(r.stdout || '').trim().split(' ');
-          const kbps = Math.round((Number(m[0]) || 0) / 1024);
-          info('探速 ' + url + ' -> ' + kbps + ' KB/s HTTP ' + (m[1] || '?'));
-          return kbps;
-        };
-        let mirrorKbps = 0;
-        let officialKbps = 0;
-        if (which('curl')) {
-          mirrorKbps = probe('https://mirrors.aliyun.com/debian/dists/bookworm/InRelease');
-          officialKbps = probe('https://deb.debian.org/debian/dists/bookworm/InRelease');
-        }
-        const useMirror = mirrorKbps > 0 && mirrorKbps >= officialKbps;
-        const bestKbps = Math.max(mirrorKbps, officialKbps);
-        if (bestKbps > 0 && bestKbps < 100) {
-          warn('apt 源探速仅 ' + bestKbps + ' KB/s，装 chromium 约150MB预计超25分钟；若仍装不上，备选改走 npmmirror 下 Playwright chromium（cdn.npmmirror.com）或 puppeteer browsers install 国内镜像');
-        }
-        const srcFiles = ['/etc/apt/sources.list', '/etc/apt/sources.list.d/debian.sources'];
-        const backups = [];
-        let mirrored = false;
-        if (useMirror) {
-          for (const f of srcFiles) {
-            try {
-              const orig = fs.readFileSync(f, 'utf8');
-              if (/deb\.debian\.org|security\.debian\.org|ftp\.debian\.org/.test(orig)) {
-                backups.push([f, orig]);
-                fs.writeFileSync(f, orig.replace(/https?:\/\/(deb|security|ftp)\.debian\.org/g, 'https://mirrors.aliyun.com'));
-                mirrored = true;
-              }
-            } catch (e) { }
-          }
-          if (mirrored) info('apt 源已临时换阿里云镜像 https（ForceIPv4，失败自动回退官方源）');
-        } else {
-          info('探速官方源不慢于镜像，用官方源（ForceIPv4）');
-        }
-        let ok = run('apt-get', APT.concat(['update']), 120000);
-        if (!ok && mirrored) {
-          for (const pair of backups) { try { fs.writeFileSync(pair[0], pair[1]); } catch (e) { } }
-          info('镜像源 update 失败，已回退官方源重试');
-          ok = run('apt-get', APT.concat(['update']), 180000);
-        }
-        const pkgs = [];
-        if (needChromium) pkgs.push('chromium');
-        if (needXvfb) pkgs.push('xvfb');
-        pkgs.push('fonts-wqy-microhei');
-        if (!run('apt-get', APT.concat(['install', '-y', '--no-install-recommends']).concat(pkgs), 1800000)) {
-          run('dpkg', ['--configure', '-a'], 300000);
-          run('apt-get', APT.concat(['install', '-f', '-y', '--no-install-recommends']), 900000);
-          run('apt-get', APT.concat(['install', '-y', '--no-install-recommends']).concat(pkgs), 1800000);
-        }
-      } else if (which('apk')) {
-        info('缺少 chromium/xvfb，容器为 Alpine 系，尝试 apk 安装（Cap 有头模式需要）');
-        try {
-          const repo = fs.readFileSync('/etc/apk/repositories', 'utf8');
-          if (!/^[^#\n]*community/m.test(repo)) {
-            fs.writeFileSync('/etc/apk/repositories', repo.replace(/^#\s*(.*community.*)$/m, '$1'));
-            info('已启用 Alpine community 仓库（chromium 在 community）');
-          }
-        } catch (e) { warn('读/改 apk 仓库失败：' + e.message); }
-        run('apk', ['add', '--no-cache', 'chromium', 'xvfb', 'nss', 'freetype', 'harfbuzz', 'ttf-freefont']);
-      } else {
-        warn('容器里既无 apt-get 也无 apk，无法自动安装 chromium/xvfb');
-      }
-    } catch (e) { warn('安装 chromium/xvfb 异常：' + e.message); }
-  }
   if (!which('Xvfb')) return false;
   try {
     XVFB = spawn('Xvfb', [':99', '-screen', '0', '1366x900x24'], { stdio: 'ignore', detached: false });
@@ -217,23 +175,26 @@ function ensureDisplay() {
   } catch (e) { return false; }
 }
 async function launch() {
+  ensurePersistentChrome();
   const headful = ensureDisplay();
   const bin = findChrome();
   if (!bin) throw new Error('未找到 chrome / chromium');
   let puppeteer;
   try { puppeteer = require('puppeteer-core'); }
   catch (e) { throw new Error('未找到 puppeteer-core（青龙请用 task 方式运行）'); }
-  const useHeadful = headful && !/headless-shell/.test(bin);
-  if (!useHeadful) warn('无有头环境，回退无头模式（Cap 可能判 automated_browser 并 403）');
+  const isShell = /headless-shell/.test(bin);
+  const useHeadful = headful && !isShell;
+  if (!useHeadful && isShell) warn('只有 headless-shell，回退旧无头（Cap 可能 403）；持久 Chrome 下载成功后自动用新无头');
+  if (!useHeadful && !isShell) info('完整 Chrome 新无头模式（--headless=new，非 headless-shell）');
   const browser = await puppeteer.launch({
     executablePath: bin,
-    headless: useHeadful ? false : 'shell',
+    headless: useHeadful ? false : (isShell ? 'shell' : true),
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
       '--window-size=1366,900', '--lang=zh-CN'],
   });
   const page = await browser.newPage();
   await page.setViewport({ width: 1366, height: 900 });
-  info('浏览器就绪：' + path.basename(bin) + (useHeadful ? '（有头 Xvfb）' : '（无头）'));
+  info('浏览器就绪：' + path.basename(bin) + (useHeadful ? '（有头 Xvfb）' : (isShell ? '（旧无头 shell）' : '（新无头）')) + '，零安装');
   return { browser, page, loggedAs: null, acc: null };
 }
 async function closeBrowser() {
@@ -459,7 +420,7 @@ async function runAccount(acc, idx) {
 
 async function main() {
   log(C.b + '════════════════════════════════════════' + C.x);
-  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v2.4' + C.x);
+  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v3.0' + C.x);
   log(C.b + '════════════════════════════════════════' + C.x);
   const accounts = parseAccounts();
   if (!accounts.length) { err('未配置 rainyun_account，格式：手机号#密码'); process.exit(1); }
