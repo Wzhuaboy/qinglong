@@ -127,18 +127,50 @@ let XVFB = null;
 function ensureDisplay() {
   if (process.env.DISPLAY) return true;
   const which = (b) => { try { return spawnSync('which', [b]).status === 0; } catch (e) { return false; } };
-  if (!which('Xvfb') || !which('chromium')) {
+  const needXvfb = !which('Xvfb');
+  const needChromium = !which('chromium') && !which('chromium-browser');
+  if (needXvfb || needChromium) {
     const run = function (cmd, args, timeout) {
-      const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeout || 600000 });
+      const t0 = Date.now();
+      const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeout || 1800000, env: Object.assign({}, process.env, { DEBIAN_FRONTEND: 'noninteractive' }), maxBuffer: 64 * 1024 * 1024 });
       const out = String((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-8).join(' | ');
-      info('安装命令 ' + cmd + ' ' + args.join(' ') + ' 退出码 ' + r.status + (out ? ' 输出尾部：' + out.slice(0, 500) : ''));
+      info('安装命令 ' + cmd + ' ' + args.join(' ') + ' 退出码 ' + r.status + ' 耗时 ' + Math.round((Date.now() - t0) / 1000) + 's' + (out ? ' 输出尾部：' + out.slice(0, 500) : ''));
       return r.status === 0;
     };
     try {
       if (which('apt-get')) {
         info('缺少 chromium/xvfb，容器为 Debian 系，尝试 apt-get 安装（Cap 有头模式需要）');
-        run('apt-get', ['update'], 300000);
-        run('apt-get', ['install', '-y', '--no-install-recommends', 'chromium', 'xvfb', 'fonts-noto-cjk']);
+        run('dpkg', ['--configure', '-a'], 300000);
+        run('apt-get', ['install', '-f', '-y', '--no-install-recommends'], 600000);
+        const srcFiles = ['/etc/apt/sources.list', '/etc/apt/sources.list.d/debian.sources'];
+        const backups = [];
+        let mirrored = false;
+        for (const f of srcFiles) {
+          try {
+            const orig = fs.readFileSync(f, 'utf8');
+            if (/deb\.debian\.org|security\.debian\.org|ftp\.debian\.org/.test(orig)) {
+              backups.push([f, orig]);
+              fs.writeFileSync(f, orig.replace(/(deb|security|ftp)\.debian\.org/g, 'mirrors.aliyun.com'));
+              mirrored = true;
+            }
+          } catch (e) { }
+        }
+        if (mirrored) info('apt 源已临时换阿里云镜像加速（失败自动回退官方源）');
+        let ok = run('apt-get', ['update'], 180000);
+        if (!ok && mirrored) {
+          for (const pair of backups) { try { fs.writeFileSync(pair[0], pair[1]); } catch (e) { } }
+          info('镜像源 update 失败，已回退官方源重试');
+          ok = run('apt-get', ['update'], 300000);
+        }
+        const pkgs = [];
+        if (needChromium) pkgs.push('chromium');
+        if (needXvfb) pkgs.push('xvfb');
+        pkgs.push('fonts-wqy-microhei');
+        if (!run('apt-get', ['install', '-y', '--no-install-recommends'].concat(pkgs), 1800000)) {
+          run('dpkg', ['--configure', '-a'], 300000);
+          run('apt-get', ['install', '-f', '-y', '--no-install-recommends'], 900000);
+          run('apt-get', ['install', '-y', '--no-install-recommends'].concat(pkgs), 1800000);
+        }
       } else if (which('apk')) {
         info('缺少 chromium/xvfb，容器为 Alpine 系，尝试 apk 安装（Cap 有头模式需要）');
         try {
@@ -404,7 +436,7 @@ async function runAccount(acc, idx) {
 
 async function main() {
   log(C.b + '════════════════════════════════════════' + C.x);
-  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v2.2' + C.x);
+  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v2.3' + C.x);
   log(C.b + '════════════════════════════════════════' + C.x);
   const accounts = parseAccounts();
   if (!accounts.length) { err('未配置 rainyun_account，格式：手机号#密码'); process.exit(1); }
