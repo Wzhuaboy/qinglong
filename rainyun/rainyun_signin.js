@@ -106,39 +106,23 @@ function inPageModalText() {
 }
 function inPageCardState() {
   const clean = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
-  const all = Array.prototype.slice.call(document.querySelectorAll('div,li,tr,section'));
-  const cards = all.filter(function (e) {
-    const t = e.textContent || '';
-    return t.indexOf('每日签到') >= 0 && t.length < 600;
-  });
-  cards.sort(function (a, b) { return (a.textContent || '').length - (b.textContent || '').length; });
-  const card = cards[cards.length - 1];
-  const btnTexts = ['去签到', '立即签到', '签到', '领取奖励', '立即领取', '领取', '去完成'];
-  const findBtn = function (root) {
-    const c = Array.prototype.slice.call(root.querySelectorAll('span,a,button,div'));
-    let best = null;
-    for (let i = 0; i < c.length; i++) {
-      const t = clean(c[i].textContent);
-      if (btnTexts.indexOf(t) < 0) continue;
-      const r = c[i].getBoundingClientRect();
-      if (r.width <= 5 || r.height <= 5) continue;
-      const area = r.width * r.height;
-      if (!best || area < best[3]) best = [r.left + r.width / 2, r.top + r.height / 2, t, area];
-    }
-    return best ? best.slice(0, 3) : null;
-  };
   const pageBtns = Array.prototype.slice.call(document.querySelectorAll('a,button'))
-    .map(function (e) { return clean(e.textContent); }).filter(function (t) { return t && t.length <= 12; })
+    .map(function (e) { return clean(e.textContent); }).filter(function (t) { return t && t.length <= 16; })
     .filter(function (t, i, a) { return a.indexOf(t) === i; }).slice(0, 30);
-  if (!card) return { found: false, pageBtns: pageBtns, body: clean(document.body.innerText).slice(0, 300) };
-  const txt = clean(card.textContent);
-  const bind = txt.match(/需绑定[^，。；\s]{0,12}/);
-  return {
-    found: true, text: txt.slice(0, 300), bind: bind ? bind[0] : '',
-    done: /已完成|已领取|已签到|明天再来/.test(txt),
-    badge: findBtn(card) || findBtn(document.body),
-    pageBtns: pageBtns,
-  };
+  const btn = document.querySelector('button.daily-check-in-task');
+  if (!btn) return { found: false, pageBtns: pageBtns, body: clean(document.body.innerText).slice(0, 300) };
+  const badgeEl = btn.querySelector('.badge');
+  const badge = clean(badgeEl ? badgeEl.innerText : '');
+  const btnText = clean(btn.innerText);
+  const probe = badge || btnText;
+  let kind = 'unknown';
+  if (/已完成|已签到|已领取|今日已领取/.test(probe)) kind = 'done';
+  else if (/需绑定|去绑定|请绑定|未绑定|需实名|去实名|未实名/.test(probe)) kind = 'blocked';
+  else if (/去签到|立即签到|领取奖励|去领取|立即领取/.test(probe)) kind = 'claim';
+  else if (badge === '签到' || btnText === '每日签到 签到') kind = 'claim';
+  const r = btn.getBoundingClientRect();
+  const coord = (r.width > 5 && r.height > 5) ? [r.left + r.width / 2, r.top + r.height / 2, badge || btnText] : null;
+  return { found: true, text: btnText.slice(0, 120), badge: badge, kind: kind, badgeCoord: coord, pageBtns: pageBtns };
 }
 function inPageRewardOption(kind) {
   const btns = Array.prototype.slice.call(document.querySelectorAll('.daily-check-in__reward'));
@@ -238,6 +222,7 @@ async function browserLogin(acc) {
 async function browserSignin() {
   const page = BROWSE.page;
   const submitBodies = [];
+  const submitResps = [];
   const onReq = (r) => {
     try {
       if (r.method() === 'POST' && /api\.v2\.rainyun\.com\/user\/reward\/tasks/.test(r.url())) {
@@ -253,7 +238,8 @@ async function browserSignin() {
     try {
       if (r.request().method() === 'POST' && /api\.v2\.rainyun\.com\/user\/reward\/tasks/.test(r.url())) {
         let t = '';
-        try { t = (await r.text()).slice(0, 200); } catch (e) { }
+        try { t = (await r.text()).slice(0, 300); } catch (e) { }
+        submitResps.push({ status: r.status(), body: t });
         info('签到接口响应 HTTP ' + r.status() + ' ' + t);
       }
     } catch (e) { }
@@ -281,24 +267,36 @@ async function browserSignin() {
     await sleep(600);
 
     let st = await page.evaluate(inPageCardState);
-    for (let i = 0; i < 4 && st.found && !st.done && !st.badge; i++) {
+    for (let i = 0; i < 4 && st.found && st.kind === 'unknown'; i++) {
       await sleep(2500);
       st = await page.evaluate(inPageCardState);
     }
-    info('签到卡片文本：' + String(st.text || st.body || '').slice(0, 300));
+    info('签到入口 badge：[' + (st.badge || '') + '] 判定：' + (st.kind || '未找到') + ' 按钮文本：' + String(st.text || st.body || '').slice(0, 120));
     if (!st.found) {
       info('页面按钮一览：' + (st.pageBtns || []).join('、'));
-      return { done: false, reason: '页面上找不到「每日签到」卡片', points: await page.evaluate(inPagePoints) };
+      return { done: false, reason: '页面上找不到签到入口 button.daily-check-in-task', points: await page.evaluate(inPagePoints) };
     }
-    if (st.done) return { done: true, already: true, modal: st.text, points: await page.evaluate(inPagePoints) };
-    if (!st.badge) {
+    if (st.kind === 'done') return { done: true, already: true, modal: st.badge, points: await page.evaluate(inPagePoints) };
+    if (st.kind === 'blocked') {
+      let bindWhat = '';
+      if (st.badgeCoord) {
+        await page.mouse.click(st.badgeCoord[0], st.badgeCoord[1]);
+        await sleep(3000);
+        const modal = await page.evaluate(inPageModalText);
+        const body = await page.evaluate(function () { return (document.body.innerText || '').replace(/\s+/g, ' '); });
+        info('需绑定弹窗文本：' + String(modal || '').slice(0, 200));
+        const m = String(modal || body).match(/绑定(邮箱|QQ|微信|手机|实名)|完成(邮箱|QQ|微信|手机|实名)(绑定|认证)?|(邮箱|QQ|微信|手机|实名)(绑定|认证)/);
+        if (m) bindWhat = m[1] || m[2] || m[4] || '';
+      }
+      return { done: false, blocked: true, reason: '签到入口显示「' + st.badge + '」，需手动绑定' + (bindWhat || '（弹窗未写明绑哪项，看上方弹窗文本）') + '后才能签到，脚本无法代绑', points: await page.evaluate(inPagePoints) };
+    }
+    if (st.kind !== 'claim' || !st.badgeCoord) {
       info('页面按钮一览：' + (st.pageBtns || []).join('、'));
-      const why = st.bind ? '雨云要求' + st.bind + '后才能签到（需手动绑定，脚本无法代绑）' : '卡片存在但无可点按钮';
-      return { done: false, reason: why + '：' + String(st.text || ''), points: await page.evaluate(inPagePoints) };
+      return { done: false, reason: '签到入口文案无法识别（badge=[' + (st.badge || '') + ']），不判定为已签到', points: await page.evaluate(inPagePoints) };
     }
 
-    dbg('点击「' + st.badge[2] + '」');
-    await page.mouse.click(st.badge[0], st.badge[1]);
+    dbg('点击签到入口「' + st.badgeCoord[2] + '」');
+    await page.mouse.click(st.badgeCoord[0], st.badgeCoord[1]);
     await sleep(3500);
 
     const opt = await page.evaluate(inPageRewardOption, REWARD);
@@ -327,19 +325,37 @@ async function browserSignin() {
     let last = '';
     for (let i = 0; i < 70; i++) {
       await sleep(2000);
+      const resp = submitResps[submitResps.length - 1];
+      if (resp) {
+        if (resp.status === 200 && /"code"\s*:\s*200/.test(resp.body)) {
+          return { done: true, modal: '接口 code 200', points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+        }
+        if (/30107/.test(resp.body)) {
+          return { done: true, already: true, modal: '接口 30107 今日奖励已被领取', points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+        }
+        if (resp.status >= 400) {
+          return { done: false, reason: '签到接口 HTTP ' + resp.status + '：' + resp.body.slice(0, 160), points: await page.evaluate(inPagePoints) };
+        }
+      }
       const modal = await page.evaluate(inPageModalText);
       if (modal && modal !== last) { dbg('弹窗：' + modal.slice(0, 90)); last = modal; }
-      if (/今日已签到|已领取|明天再来/.test(modal)) {
+      const st2 = await page.evaluate(inPageCardState);
+      if (st2.found && st2.kind === 'done') {
+        return { done: true, modal: 'badge 已变完成态 [' + st2.badge + ']', points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+      }
+      if (/签到成功|领取成功/.test(modal)) {
         return { done: true, modal: modal, points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
       }
-      if (/失败|出错|错误|异常|请重试|过于频繁/.test(modal)) {
-        return { done: false, reason: 'UI 提示：' + modal.slice(0, 60), points: await page.evaluate(inPagePoints) };
+      if (/今日已签到|今天已签到|已签到过/.test(modal)) {
+        return { done: true, already: true, modal: modal, points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
       }
-      if (!modal && i > 3) {
-        return { done: true, modal: '', points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+      if (/失败|出错|错误|异常|请重试|过于频繁|需绑定|实名/.test(modal)) {
+        return { done: false, reason: 'UI 提示：' + modal.slice(0, 120), points: await page.evaluate(inPagePoints) };
       }
     }
-    return { done: false, reason: '等待签到结果超时', points: await page.evaluate(inPagePoints) };
+    const stEnd = await page.evaluate(inPageCardState);
+    info('页面按钮一览：' + ((stEnd.pageBtns || []).join('、')));
+    return { done: false, reason: '等待签到结果超时且无成功证据（badge=[' + (stEnd.badge || '') + ']），不判定成功', points: await page.evaluate(inPagePoints) };
   } finally {
     try { page.off('request', onReq); } catch (e) { }
   }
@@ -387,6 +403,9 @@ async function runAccount(acc, idx) {
     || tasks.filter((t) => String(t.Name || t.TaskName || '').indexOf('签到') >= 0)[0];
   if (!task) return { label, status: 'fail', reason: '未找到每日签到任务' };
 
+  info('每日签到任务 Status=' + task.Status + '（1可领 0未完成 2已完成）');
+  const unbound = tasks.filter((t) => /绑定/.test(t.Name || '') && Number(t.Status) !== 2).map((t) => t.Name);
+  if (unbound.length) info('未完成的绑定任务：' + unbound.join('、'));
   const force = String(env('rainyun_debug', '')) === 'force';
   if (Number(task.Status) === 2 && !force) {
     ok('今日已签到（Status=2），跳过');
@@ -407,20 +426,20 @@ async function runAccount(acc, idx) {
   const st2 = Number((t2.filter((t) => (t.Name || '') === TASK_NAME)[0] || {}).Status);
   const gained = after - before;
 
-  if (res.already) {
-    ok('今日已签到（页面确认）· 当前 ' + after + ' 分');
-    return { label, status: 'done', points: after };
-  }
   if (st2 === 2 || gained > 0) {
-    ok('签到成功' + (gained > 0 ? ' +' + gained + ' 分' : '') + ' · 当前 ' + after);
+    if (res.already && gained === 0) {
+      ok('今日已签到（接口 Status=2 确认）· 当前 ' + after + ' 分');
+      return { label, status: 'done', points: after };
+    }
+    ok('签到成功' + (gained > 0 ? ' +' + gained + ' 分' : '（Status=2）') + ' · 当前 ' + after);
     return { label, status: 'ok', before, points: after, gained };
   }
-  return { label, status: 'ok', before, points: after, gained, reason: 'UI 已完成，积分未变化（可能选了抽奖券）' };
+  return { label, status: 'fail', before, points: after, reason: '页面称已签但接口 Status=' + st2 + ' 且积分未涨（' + before + '→' + after + '），判定误判拦截，未签上' };
 }
 
 async function main() {
   log(C.b + '════════════════════════════════════════' + C.x);
-  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v3.0' + C.x);
+  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v3.1' + C.x);
   log(C.b + '════════════════════════════════════════' + C.x);
   const accounts = parseAccounts();
   if (!accounts.length) { err('未配置 rainyun_account，格式：手机号#密码'); process.exit(1); }
