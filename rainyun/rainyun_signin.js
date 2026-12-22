@@ -206,8 +206,8 @@ function extractDeb(deb, dest) {
 }
 function ensurePersistentXvfb() {
   if (process.platform !== 'linux') return null;
-  if (whichBin('Xvfb')) return 'Xvfb';
-  if (fs.existsSync(XVFB_BIN)) return XVFB_BIN;
+  if (whichBin('Xvfb') && fs.existsSync('/usr/bin/xkbcomp')) return 'Xvfb';
+  if (fs.existsSync(XVFB_BIN) && fs.existsSync(path.join(XVFB_ROOT, 'usr', 'bin', 'xkbcomp'))) return XVFB_BIN;
   info('首次运行：下载 Xvfb 小包到持久目录（只下这一次，以后免安装）');
   try { fs.mkdirSync(XVFB_ROOT, { recursive: true }); } catch (e) { warn('建 Xvfb 目录失败：' + e.message); return null; }
   const tmpDir = path.join(BROWSER_DIR, 'xvfb-debs');
@@ -236,10 +236,26 @@ function ensurePersistentXvfb() {
   ok('持久 Xvfb 就绪（以后运行零安装）');
   return XVFB_BIN;
 }
-function ensureDisplay() {
+function linkXkbcomp() {
+  if (fs.existsSync('/usr/bin/xkbcomp')) return true;
+  const src = path.join(XVFB_ROOT, 'usr', 'bin', 'xkbcomp');
+  if (!fs.existsSync(src)) { warn('持久目录无 xkbcomp，Xvfb 键盘初始化会失败'); return false; }
+  try { fs.chmodSync(src, 0o755); } catch (e) { }
+  try {
+    fs.symlinkSync(src, '/usr/bin/xkbcomp');
+    info('已软链 /usr/bin/xkbcomp -> 持久目录 xkbcomp（Xvfb 硬编码此路径）');
+    return true;
+  } catch (e) {
+    warn('软链 /usr/bin/xkbcomp 失败（' + e.message + '），Xvfb 可能起不来，将回退新无头');
+    return false;
+  }
+}
+async function ensureDisplay() {
   if (process.env.DISPLAY) return true;
   const bin = ensurePersistentXvfb();
   if (!bin) return false;
+  linkXkbcomp();
+  try { fs.mkdirSync('/var/lib/xkb', { recursive: true }); } catch (e) { }
   const libDir = path.join(XVFB_ROOT, 'usr', 'lib', 'x86_64-linux-gnu');
   const binDir = path.join(XVFB_ROOT, 'usr', 'bin');
   const xkbDir = path.join(XVFB_ROOT, 'usr', 'share', 'X11', 'xkb');
@@ -247,40 +263,66 @@ function ensureDisplay() {
     LD_LIBRARY_PATH: libDir + (process.env.LD_LIBRARY_PATH ? ':' + process.env.LD_LIBRARY_PATH : ''),
     PATH: binDir + ':' + (process.env.PATH || ''),
   });
-  const args = [':99', '-screen', '0', '1920x1080x24', '-nolisten', 'tcp'];
-  if (fs.existsSync(xkbDir)) args.push('-xkbdir', xkbDir);
-  try {
-    XVFB = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: false, env: env2 });
-    let xvfbErr = '';
-    XVFB.stderr.on('data', (d) => { xvfbErr = (xvfbErr + d).slice(-500); });
-    XVFB.on('exit', (code) => { if (code) warn('Xvfb 退出 code=' + code + ' ' + xvfbErr.replace(/\s+/g, ' ').slice(0, 200)); });
-    process.env.DISPLAY = ':99';
-    process.env.LD_LIBRARY_PATH = env2.LD_LIBRARY_PATH;
-    return true;
-  } catch (e) { warn('Xvfb 启动失败：' + e.message); return false; }
+  for (const num of [99, 98, 97]) {
+    const sock = '/tmp/.X11-unix/X' + num;
+    if (fs.existsSync(sock) || fs.existsSync('/tmp/.X' + num + '-lock')) continue;
+    const args = [':' + num, '-screen', '0', '1920x1080x24', '-nolisten', 'tcp'];
+    if (fs.existsSync(xkbDir)) args.push('-xkbdir', xkbDir);
+    let proc = null;
+    let errText = '';
+    let exited = null;
+    try {
+      proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: false, env: env2 });
+    } catch (e) { warn('Xvfb 启动失败：' + e.message); return false; }
+    proc.stderr.on('data', (d) => { errText = (errText + d).slice(-500); });
+    proc.on('exit', (code) => { exited = code === null ? -1 : code; });
+    proc.on('error', (e) => { exited = -1; errText += e.message; });
+    for (let i = 0; i < 50 && exited === null && !fs.existsSync(sock); i++) await sleep(100);
+    if (exited === null && fs.existsSync(sock)) {
+      XVFB = proc;
+      process.env.DISPLAY = ':' + num;
+      process.env.LD_LIBRARY_PATH = env2.LD_LIBRARY_PATH;
+      info('Xvfb 就绪 DISPLAY=:' + num + '（socket 已确认）');
+      return true;
+    }
+    warn('Xvfb :' + num + ' 未就绪' + (exited !== null ? ' exit=' + exited : '（超时无 socket）') + ' ' + errText.replace(/\s+/g, ' ').slice(0, 200));
+    try { proc.kill(); } catch (e) { }
+    if (exited !== null) break;
+  }
+  delete process.env.DISPLAY;
+  return false;
 }
 async function launch() {
   ensurePersistentChrome();
-  const headful = ensureDisplay();
+  const headful = await ensureDisplay();
   const bin = findChrome();
   if (!bin) throw new Error('未找到 chrome / chromium');
   let puppeteer;
   try { puppeteer = require('puppeteer-core'); }
   catch (e) { throw new Error('未找到 puppeteer-core（青龙请用 task 方式运行）'); }
   const isShell = /headless-shell/.test(bin);
-  const useHeadful = headful && !isShell;
-  if (useHeadful) await sleep(1500);
+  let useHeadful = headful && !isShell;
   if (!useHeadful && isShell) warn('只有 headless-shell，回退旧无头（Cap 可能 403）；持久 Chrome 下载成功后自动用新无头');
   if (!useHeadful && !isShell) warn('无 Xvfb 有头环境，回退完整 Chrome 新无头（Cap 可能判 automated_browser）');
-  const browser = await puppeteer.launch({
-    executablePath: bin,
-    headless: useHeadful ? false : (isShell ? 'shell' : true),
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
-      '--window-size=1280,900', '--window-position=0,0', '--lang=zh-CN',
-      '--disable-background-timer-throttling',
-      '--disable-backgrounding-occluded-windows',
-      '--disable-renderer-backgrounding'],
-  });
+  const launchArgs = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
+    '--window-size=1280,900', '--window-position=0,0', '--lang=zh-CN',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding'];
+  let browser = null;
+  try {
+    browser = await puppeteer.launch({
+      executablePath: bin,
+      headless: useHeadful ? false : (isShell ? 'shell' : true),
+      args: launchArgs,
+    });
+  } catch (e) {
+    if (!useHeadful) throw e;
+    warn('有头浏览器启动失败（' + String(e.message || e).slice(0, 160) + '），回退完整 Chrome 新无头重试');
+    useHeadful = false;
+    delete process.env.DISPLAY;
+    browser = await puppeteer.launch({ executablePath: bin, headless: true, args: launchArgs });
+  }
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 900 });
   info('浏览器就绪：' + path.basename(bin) + (useHeadful ? '（有头 Xvfb）' : (isShell ? '（旧无头 shell）' : '（新无头）')) + '，零安装');
@@ -288,6 +330,8 @@ async function launch() {
 }
 async function closeBrowser() {
   try { if (BROWSE.browser) await BROWSE.browser.close(); } catch (e) { }
+  try { if (XVFB) XVFB.kill(); } catch (e) { }
+  XVFB = null;
   BROWSE = { browser: null, page: null, loggedAs: null, acc: null };
 }
 
@@ -574,7 +618,7 @@ async function runAccount(acc, idx) {
 
 async function main() {
   log(C.b + '════════════════════════════════════════' + C.x);
-  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v3.2' + C.x);
+  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v3.3' + C.x);
   log(C.b + '════════════════════════════════════════' + C.x);
   const accounts = parseAccounts();
   if (!accounts.length) { err('未配置 rainyun_account，格式：手机号#密码'); process.exit(1); }
