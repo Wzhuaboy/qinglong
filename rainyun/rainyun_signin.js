@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const https = require('https');
+const zlib = require('zlib');
 const { spawn, spawnSync } = require('child_process');
 
 const API = 'https://api.v2.rainyun.com';
@@ -39,12 +40,12 @@ const PUSH = !!(env('rainyun_push', '') || env('RAINYUN_PUSH', ''));
 const REWARD = String(env('rainyun_reward', '500')).toLowerCase() === 'ticket' ? 'ticket' : '500';
 
 const BROWSER_DIR = env('rainyun_browser_dir', '') || (fs.existsSync('/ql/data') ? '/ql/data/rainyun-browser' : path.join(__dirname, '.rainyun-browser'));
-const PERSIST_CHROME = path.join(BROWSER_DIR, 'chrome-linux64', 'chrome');
-const CHROME_ZIP = path.join(BROWSER_DIR, 'chrome-linux64.zip');
+const PERSIST_CHROME = path.join(BROWSER_DIR, 'chrome-140', 'chrome-linux64', 'chrome');
+const CHROME_ZIP = path.join(BROWSER_DIR, 'chrome-140-linux64.zip');
 const CHROME_URLS = [
-  'https://cdn.npmmirror.com/binaries/chrome-for-testing/131.0.6778.204/linux64/chrome-linux64.zip',
-  'https://registry.npmmirror.com/-/binary/chrome-for-testing/131.0.6778.204/linux64/chrome-linux64.zip',
-  'https://storage.googleapis.com/chrome-for-testing-public/131.0.6778.204/linux64/chrome-linux64.zip',
+  'https://cdn.npmmirror.com/binaries/chrome-for-testing/140.0.7339.80/linux64/chrome-linux64.zip',
+  'https://registry.npmmirror.com/-/binary/chrome-for-testing/140.0.7339.80/linux64/chrome-linux64.zip',
+  'https://storage.googleapis.com/chrome-for-testing-public/140.0.7339.80/linux64/chrome-linux64.zip',
 ];
 function findChrome() {
   const cands = [
@@ -78,12 +79,13 @@ function ensurePersistentChrome() {
     warn('该源下载未完成，已下载部分保留在 ' + CHROME_ZIP + '，下次运行断点续传');
   }
   if (!downloaded) return null;
+  try { fs.mkdirSync(path.join(BROWSER_DIR, 'chrome-140'), { recursive: true }); } catch (e) { }
   let r = which('unzip')
-    ? spawnSync('unzip', ['-o', '-q', CHROME_ZIP, '-d', BROWSER_DIR], { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 })
-    : spawnSync('python3', ['-m', 'zipfile', '-e', CHROME_ZIP, BROWSER_DIR], { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 });
+    ? spawnSync('unzip', ['-o', '-q', CHROME_ZIP, '-d', path.join(BROWSER_DIR, 'chrome-140')], { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 })
+    : spawnSync('python3', ['-m', 'zipfile', '-e', CHROME_ZIP, path.join(BROWSER_DIR, 'chrome-140')], { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 });
   if (r.status !== 0) { warn('解压失败：' + String(r.stderr || '').slice(0, 300)); return null; }
   try { fs.chmodSync(PERSIST_CHROME, 0o755); } catch (e) { }
-  const v = spawnSync(PERSIST_CHROME, ['--version'], { encoding: 'utf8', timeout: 30000 });
+  const v = spawnSync(PERSIST_CHROME, ['--version'], { encoding: 'utf8', timeout: 30000, env: Object.assign({}, process.env, typeof runtimeEnv === 'function' ? runtimeEnv() : {}) });
   if (v.status !== 0) { warn('持久 Chrome 无法运行（缺共享库？）：' + String(v.stderr || '').slice(0, 300)); return null; }
   ok('持久 Chrome 就绪：' + String(v.stdout || '').trim() + '（以后运行零安装）');
   try { fs.unlinkSync(CHROME_ZIP); } catch (e) { }
@@ -164,23 +166,7 @@ function inPagePoints() {
 let BROWSE = { browser: null, page: null, loggedAs: null, acc: null };
 
 let XVFB = null;
-const XVFB_ROOT = path.join(BROWSER_DIR, 'xvfb-root');
-const XVFB_BIN = path.join(XVFB_ROOT, 'usr', 'bin', 'Xvfb');
-const XVFB_DEBS = [
-  'debian-security/pool/updates/main/x/xorg-server/xvfb_21.1.7-3+deb12u13_amd64.deb',
-  'debian-security/pool/updates/main/x/xorg-server/xserver-common_21.1.7-3+deb12u13_all.deb',
-  'debian-security/pool/updates/main/libx/libxfont/libxfont2_2.0.6-1+deb12u1_amd64.deb',
-  'debian/pool/main/p/pixman/libpixman-1-0_0.42.2-1_amd64.deb',
-  'debian/pool/main/libg/libglvnd/libgl1_1.6.0-1_amd64.deb',
-  'debian/pool/main/libg/libglvnd/libglx0_1.6.0-1_amd64.deb',
-  'debian/pool/main/libg/libglvnd/libglvnd0_1.6.0-1_amd64.deb',
-  'debian/pool/main/libu/libunwind/libunwind8_1.6.2-3_amd64.deb',
-  'debian/pool/main/libf/libfontenc/libfontenc1_1.1.4-1_amd64.deb',
-  'debian/pool/main/x/x11-xkb-utils/x11-xkb-utils_7.7+7_amd64.deb',
-  'debian/pool/main/libx/libxkbfile/libxkbfile1_1.1.0-1_amd64.deb',
-  'debian/pool/main/x/xkeyboard-config/xkb-data_2.35.1-1_all.deb',
-];
-const XVFB_MIRRORS = ['https://mirrors.aliyun.com/', 'https://deb.debian.org/', 'http://security.debian.org/'];
+const XVFB_ROOT = path.join(BROWSER_DIR, 'runtime-root');
 function whichBin(b) { try { return spawnSync('which', [b]).status === 0; } catch (e) { return false; } }
 function extractDeb(deb, dest) {
   if (whichBin('dpkg-deb')) {
@@ -204,41 +190,128 @@ function extractDeb(deb, dest) {
   const r = spawnSync('python3', ['-c', py, deb, dest], { encoding: 'utf8', timeout: 120000 });
   return r.status === 0;
 }
+
+const RUNTIME_ROOT = path.join(BROWSER_DIR, 'runtime-root');
+const RUNTIME_MARKER = path.join(BROWSER_DIR, 'runtime-v5.ok');
+const RUNTIME_PKGS = ('xvfb xserver-common x11-common x11-xkb-utils xkb-data libxfont2 libfontenc1 libpixman-1-0 libgl1 libglx0 libglvnd0 libunwind8 libxkbfile1 libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 at-spi2-common libcups2 libavahi-client3 libavahi-common3 libavahi-common-data libdrm2 libdrm-common libdrm-amdgpu1 libdrm-intel1 libdrm-nouveau2 libdrm-radeon1 libpciaccess0 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libwayland-server0 libgl1-mesa-dri libglapi-mesa libglx-mesa0 libllvm15 libz3-4 libelf1 libedit2 libsensors5 libsensors-config libasound2 libasound2-data alsa-topology-conf libpango-1.0-0 libcairo2 libglib2.0-0 libdbus-1-3 libx11-6 libx11-data libx11-xcb1 libxau6 libxdmcp6 libxcb1 libxcb-dri2-0 libxcb-dri3-0 libxcb-glx0 libxcb-present0 libxcb-randr0 libxcb-render0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxext6 libxi6 libxrender1 libxshmfence1 libxxf86vm1 libice6 libsm6 libxt6 libxmu6 libxaw7 libxpm4 libfontconfig1 fontconfig fontconfig-config fonts-dejavu-core fonts-wqy-microhei libfreetype6 libpng16-16 libharfbuzz0b libgraphite2-3 libfribidi0 libthai0 libthai-data libdatrie1 libicu72 libxml2 libbsd0 ca-certificates libegl1 libegl-mesa0 libgles2 libvulkan1 dbus').split(' ');
+const DEB_MIRRORS = ['https://mirrors.aliyun.com', 'https://deb.debian.org', 'https://mirrors.tuna.tsinghua.edu.cn'];
+function runtimeEnv() {
+  const lib = [path.join(RUNTIME_ROOT, 'usr/lib/x86_64-linux-gnu'), path.join(RUNTIME_ROOT, 'lib/x86_64-linux-gnu'), path.join(RUNTIME_ROOT, 'usr/lib')].join(':');
+  const e = { LD_LIBRARY_PATH: lib + (process.env.LD_LIBRARY_PATH ? ':' + process.env.LD_LIBRARY_PATH : '') };
+  const fc = path.join(BROWSER_DIR, 'fonts.conf');
+  if (fs.existsSync(fc)) e.FONTCONFIG_FILE = fc;
+  e.LIBGL_DRIVERS_PATH = path.join(RUNTIME_ROOT, 'usr/lib/x86_64-linux-gnu/dri');
+  const eglJson = path.join(RUNTIME_ROOT, 'usr/share/glvnd/egl_vendor.d/50_mesa.json');
+  if (fs.existsSync(eglJson)) e.__EGL_VENDOR_LIBRARY_FILENAMES = eglJson;
+  const ca = path.join(RUNTIME_ROOT, 'etc/ssl/certs/ca-certificates.crt');
+  if (!fs.existsSync('/etc/ssl/certs/ca-certificates.crt') && fs.existsSync(ca)) e.SSL_CERT_FILE = ca;
+  return e;
+}
+function applyRuntimeEnv() {
+  const e = runtimeEnv();
+  for (const k of Object.keys(e)) process.env[k] = e[k];
+  return e;
+}
+function writeFontsConf() {
+  const fontDir = path.join(RUNTIME_ROOT, 'usr/share/fonts');
+  const cacheDir = path.join(BROWSER_DIR, 'fontcache');
+  try { fs.mkdirSync(cacheDir, { recursive: true }); } catch (e) { }
+  const xml = '<?xml version="1.0"?>\n<fontconfig>\n<dir>' + fontDir + '</dir>\n<dir>/usr/share/fonts</dir>\n<cachedir>' + cacheDir + '</cachedir>\n<match target="pattern"><test qual="any" name="family"><string>sans-serif</string></test><edit name="family" mode="prepend" binding="strong"><string>WenQuanYi Micro Hei</string></edit></match>\n</fontconfig>\n';
+  try { fs.writeFileSync(path.join(BROWSER_DIR, 'fonts.conf'), xml); } catch (e) { }
+}
+function fetchToFile(url, dest, maxSec) {
+  if (whichBin('curl')) {
+    const r = spawnSync('curl', ['-4', '-fL', '--connect-timeout', '15', '--max-time', String(maxSec || 180), '-o', dest, url], { encoding: 'utf8', timeout: (maxSec || 180) * 1000 + 20000 });
+    return r.status === 0;
+  }
+  if (whichBin('wget')) {
+    const r = spawnSync('wget', ['-4', '-T', '30', '-O', dest, url], { encoding: 'utf8', timeout: (maxSec || 180) * 1000 + 20000 });
+    return r.status === 0;
+  }
+  return false;
+}
+function parsePackagesIndex(file, map, base, repo) {
+  let text = '';
+  try { text = zlib.gunzipSync(fs.readFileSync(file)).toString('utf8'); } catch (e) { return 0; }
+  let n = 0;
+  for (const block of text.split('\n\n')) {
+    const pm = block.match(/^Package: (.+)$/m);
+    const fm = block.match(/^Filename: (.+)$/m);
+    if (pm && fm) { map[pm[1].trim()] = base + '/' + repo + '/' + fm[1].trim(); n++; }
+  }
+  return n;
+}
+function ensureRuntime() {
+  if (process.platform !== 'linux') return true;
+  const xvfbBin = path.join(RUNTIME_ROOT, 'usr/bin/Xvfb');
+  const nssLib = path.join(RUNTIME_ROOT, 'usr/lib/x86_64-linux-gnu/libnss3.so');
+  if (fs.existsSync(RUNTIME_MARKER) && fs.existsSync(xvfbBin) && fs.existsSync(nssLib)) {
+    writeFontsConf(); applyRuntimeEnv();
+    info('运行库已就绪（持久目录，免安装）');
+    return true;
+  }
+  info('首次运行：下载 Chrome/Xvfb 全部运行库到持久目录（只下这一次，以后免安装，不依赖容器 apt 历史）');
+  try { fs.mkdirSync(RUNTIME_ROOT, { recursive: true }); } catch (e) { warn('建运行库目录失败：' + e.message); return false; }
+  const tmpDir = path.join(BROWSER_DIR, 'runtime-debs');
+  try { fs.mkdirSync(tmpDir, { recursive: true }); } catch (e) { }
+  let index = null;
+  for (const base of DEB_MIRRORS) {
+    const map = {};
+    const mainIdx = path.join(tmpDir, 'Packages-main.gz');
+    const secIdx = path.join(tmpDir, 'Packages-sec.gz');
+    const okMain = fetchToFile(base + '/debian/dists/bookworm/main/binary-amd64/Packages.gz', mainIdx, 120) && parsePackagesIndex(mainIdx, map, base, 'debian') > 1000;
+    if (!okMain) { warn('Debian 索引下载失败，换镜像：' + base); continue; }
+    if (fetchToFile(base + '/debian-security/dists/bookworm-security/main/binary-amd64/Packages.gz', secIdx, 120)) {
+      parsePackagesIndex(secIdx, map, base, 'debian-security');
+    }
+    index = map;
+    info('Debian 包索引就绪（' + base + '），按当前版本解析 ' + RUNTIME_PKGS.length + ' 个运行库包');
+    break;
+  }
+  if (!index) { warn('所有 Debian 镜像索引都下载失败'); return false; }
+  let done = 0;
+  for (const pkg of RUNTIME_PKGS) {
+    const url = index[pkg];
+    if (!url) { warn('索引里找不到包：' + pkg); return false; }
+    const dest = path.join(tmpDir, pkg + '.deb');
+    let got = fetchToFile(url, dest, 180);
+    let size = 0;
+    try { size = fs.statSync(dest).size; } catch (e) { }
+    if (!got || size < 1000) { warn('运行库包下载失败：' + pkg); return false; }
+    if (!extractDeb(dest, RUNTIME_ROOT)) { warn('运行库包解包失败：' + pkg); return false; }
+    try { fs.unlinkSync(dest); } catch (e) { }
+    done++;
+    if (done % 20 === 0) info('运行库下载进度 ' + done + '/' + RUNTIME_PKGS.length);
+  }
+  for (const b of ['Xvfb', 'xkbcomp']) {
+    try { fs.chmodSync(path.join(RUNTIME_ROOT, 'usr/bin', b), 0o755); } catch (e) { }
+  }
+  writeFontsConf(); applyRuntimeEnv();
+  const v = spawnSync(xvfbBin, ['-version'], { encoding: 'utf8', timeout: 30000, env: Object.assign({}, process.env, runtimeEnv()) });
+  if (!fs.existsSync(nssLib)) { warn('运行库解包后缺 libnss3'); return false; }
+  try { fs.writeFileSync(RUNTIME_MARKER, new Date().toISOString() + ' pkgs=' + done + '\n'); } catch (e) { }
+  ok('持久运行库就绪：' + done + ' 个包（以后运行零安装，容器重建也不丢）');
+  return true;
+}
+
 function ensurePersistentXvfb() {
   if (process.platform !== 'linux') return null;
   if (whichBin('Xvfb') && fs.existsSync('/usr/bin/xkbcomp')) return 'Xvfb';
-  if (fs.existsSync(XVFB_BIN) && fs.existsSync(path.join(XVFB_ROOT, 'usr', 'bin', 'xkbcomp'))) return XVFB_BIN;
-  info('首次运行：下载 Xvfb 小包到持久目录（只下这一次，以后免安装）');
-  try { fs.mkdirSync(XVFB_ROOT, { recursive: true }); } catch (e) { warn('建 Xvfb 目录失败：' + e.message); return null; }
-  const tmpDir = path.join(BROWSER_DIR, 'xvfb-debs');
-  try { fs.mkdirSync(tmpDir, { recursive: true }); } catch (e) { }
-  for (const rel of XVFB_DEBS) {
-    const name = rel.split('/').pop();
-    const dest = path.join(tmpDir, name);
-    let got = false;
-    for (const base of XVFB_MIRRORS) {
-      const url = base.indexOf('security.debian') >= 0
-        ? base + rel.replace(/^debian-security\//, '')
-        : base + rel;
-      const r = whichBin('curl')
-        ? spawnSync('curl', ['-4', '-fL', '--connect-timeout', '15', '--max-time', '120', '-o', dest, url], { encoding: 'utf8', timeout: 140000 })
-        : spawnSync('wget', ['-4', '-T', '30', '-O', dest, url], { encoding: 'utf8', timeout: 140000 });
-      let size = 0;
-      try { size = fs.statSync(dest).size; } catch (e) { }
-      if (r.status === 0 && size > 10000) { got = true; break; }
-    }
-    if (!got) { warn('Xvfb 依赖包下载失败：' + name); return null; }
-    if (!extractDeb(dest, XVFB_ROOT)) { warn('Xvfb 依赖包解包失败：' + name); return null; }
-    try { fs.unlinkSync(dest); } catch (e) { }
-  }
-  try { fs.chmodSync(XVFB_BIN, 0o755); } catch (e) { }
-  if (!fs.existsSync(XVFB_BIN)) { warn('Xvfb 解包后未找到二进制'); return null; }
-  ok('持久 Xvfb 就绪（以后运行零安装）');
-  return XVFB_BIN;
+  const bin = path.join(RUNTIME_ROOT, 'usr/bin/Xvfb');
+  if (fs.existsSync(bin)) return bin;
+  if (!ensureRuntime()) return null;
+  return fs.existsSync(bin) ? bin : null;
 }
 function linkXkbcomp() {
-  if (fs.existsSync('/usr/bin/xkbcomp')) return true;
   const src = path.join(XVFB_ROOT, 'usr', 'bin', 'xkbcomp');
+  try {
+    const cur = fs.readlinkSync('/usr/bin/xkbcomp');
+    if (cur === src && fs.existsSync(src)) return true;
+    fs.unlinkSync('/usr/bin/xkbcomp');
+    info('已清理旧 xkbcomp 软链：' + cur);
+  } catch (e) {
+    if (fs.existsSync('/usr/bin/xkbcomp')) return true;
+  }
   if (!fs.existsSync(src)) { warn('持久目录无 xkbcomp，Xvfb 键盘初始化会失败'); return false; }
   try { fs.chmodSync(src, 0o755); } catch (e) { }
   try {
@@ -293,6 +366,7 @@ async function ensureDisplay() {
   return false;
 }
 async function launch() {
+  ensureRuntime();
   ensurePersistentChrome();
   const headful = await ensureDisplay();
   const bin = findChrome();
@@ -306,22 +380,31 @@ async function launch() {
   if (!useHeadful && !isShell) warn('无 Xvfb 有头环境，回退完整 Chrome 新无头（Cap 可能判 automated_browser）');
   const launchArgs = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
     '--window-size=1280,900', '--window-position=0,0', '--lang=zh-CN',
+    '--disable-blink-features=AutomationControlled', '--no-zygote',
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding'];
+  if (env('rainyun_proxy', '')) launchArgs.push('--proxy-server=' + env('rainyun_proxy', ''));
+  if (env('rainyun_ignore_cert', '') === '1') launchArgs.push('--ignore-certificate-errors');
+  const launchEnv = Object.assign({}, process.env, runtimeEnv());
+  if (useHeadful && process.env.DISPLAY) launchEnv.DISPLAY = process.env.DISPLAY;
+  try { fs.mkdirSync(path.join(BROWSER_DIR, 'cache'), { recursive: true }); } catch (e) { }
+  launchEnv.XDG_CACHE_HOME = path.join(BROWSER_DIR, 'cache');
   let browser = null;
   try {
     browser = await puppeteer.launch({
       executablePath: bin,
       headless: useHeadful ? false : (isShell ? 'shell' : true),
       args: launchArgs,
+      ignoreDefaultArgs: ['--enable-automation'],
+      env: launchEnv,
     });
   } catch (e) {
     if (!useHeadful) throw e;
     warn('有头浏览器启动失败（' + String(e.message || e).slice(0, 160) + '），回退完整 Chrome 新无头重试');
     useHeadful = false;
     delete process.env.DISPLAY;
-    browser = await puppeteer.launch({ executablePath: bin, headless: true, args: launchArgs });
+    browser = await puppeteer.launch({ executablePath: bin, headless: true, args: launchArgs, ignoreDefaultArgs: ['--enable-automation'], env: launchEnv });
   }
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 900 });
@@ -380,7 +463,7 @@ async function browserSignin() {
       }
       if (/cap\.rainyun\.cn/.test(r.url())) {
         const kind = /redeem/.test(r.url()) ? 'redeem' : (/challenge/.test(r.url()) ? 'challenge' : 'other');
-        capEvents.push(kind + ' 请求发出 ' + ts());
+        capEvents.push(kind + ' ' + r.method() + ' 请求发出 ' + ts());
         info('Cap ' + kind + ' 请求已发出');
       }
     } catch (e) { }
@@ -420,11 +503,6 @@ async function browserSignin() {
       onReward = /reward/.test(pth) || /每日签到/.test(await page.evaluate(function () { return document.body.innerText || ''; }));
     }
     if (!onReward) return { done: false, reason: '积分页打不开' };
-    await page.evaluate(function () {
-      document.querySelectorAll('.modal-backdrop').forEach(function (e) { e.remove(); });
-      document.body.classList.remove('modal-open');
-    });
-    await sleep(600);
 
     let st = await page.evaluate(inPageCardState);
     for (let i = 0; i < 4 && st.found && st.kind === 'unknown'; i++) {
@@ -455,9 +533,16 @@ async function browserSignin() {
       return { done: false, reason: '签到入口文案无法识别（badge=[' + (st.badge || '') + ']），不判定为已签到', points: await page.evaluate(inPagePoints) };
     }
 
-    dbg('点击签到入口「' + st.badgeCoord[2] + '」');
-    await page.mouse.click(st.badgeCoord[0], st.badgeCoord[1]);
-    await sleep(3500);
+    await page.evaluate(function () {
+      const b = document.querySelector('button.daily-check-in-task');
+      if (b) b.scrollIntoView({ block: 'center' });
+    });
+    await sleep(600);
+    const stClick = await page.evaluate(inPageCardState);
+    const clickCoord = (stClick && stClick.badgeCoord) || st.badgeCoord;
+    dbg('点击签到入口「' + clickCoord[2] + '」');
+    await page.mouse.click(clickCoord[0], clickCoord[1]);
+    await sleep(3000);
 
     const opt = await page.evaluate(inPageRewardOption, REWARD);
     if (!opt) {
@@ -466,7 +551,7 @@ async function browserSignin() {
     }
     info('选择奖励：' + (REWARD === 'ticket' ? '抽奖券 ×1' : '500 积分'));
     await page.mouse.click(opt[0], opt[1]);
-    await sleep(2500);
+    await sleep(1500);
 
     const prep = await page.evaluate(inPageCapPrepare).catch(() => null);
     if (prep) info('Cap 求解器配置：CPU核心=' + prep.cores + ' worker数=' + prep.workerCount + '（留 CPU 给指纹探针）');
@@ -474,32 +559,47 @@ async function browserSignin() {
       await page.mouse.move(320 + Math.random() * 560, 420 + Math.random() * 260, { steps: 12 });
       await sleep(300 + Math.random() * 400);
     }
-    let clicked = false;
+    let capClicks = 0;
     let lastCapState = '';
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 50 && capClicks === 0; i++) {
       const cs = await page.evaluate(inPageCapState).catch(() => ({ state: 'eval-fail' }));
       const sig = cs.state + '/' + (cs.trigger || '');
       if (sig !== lastCapState) { info('Cap 组件状态：' + sig + (cs.triggerText ? '「' + cs.triggerText + '」' : '')); lastCapState = sig; }
+      if (cs.state === 'no-widget' && i > 10) break;
       if (cs.trigger === 'ready' && cs.coord) {
         await page.mouse.move(cs.coord[0], cs.coord[1], { steps: 15 });
-        await sleep(400);
-        await page.mouse.click(cs.coord[0], cs.coord[1]);
-        clicked = true;
-        break;
+        await sleep(300);
+        const clicked = await page.evaluate(function () {
+          const w = document.querySelector('cap-widget');
+          if (!w || !w.shadowRoot) return 'no-widget';
+          const t = w.shadowRoot.querySelector('.captcha-trigger');
+          if (!t) return 'no-trigger';
+          if (t.hasAttribute('disabled')) return 'disabled';
+          const c = w.shadowRoot.querySelector('.captcha');
+          const st = c ? c.getAttribute('data-state') : '';
+          if (st === 'verifying' || st === 'done') return st;
+          t.click();
+          return 'clicked';
+        }).catch(() => 'eval-fail');
+        if (clicked === 'clicked') { capClicks = 1; break; }
+        if (clicked === 'verifying' || clicked === 'done') { capClicks = 1; break; }
       }
-      if (cs.state === 'no-widget' && i > 6) break;
-      await sleep(500);
+      await sleep(400);
     }
-    if (clicked) info('已点击 Cap 验证按钮，等待 PoW 求解（上游有头约数秒至 60 秒）');
+    if (capClicks) info('已点击 Cap 验证按钮（JS 单次点击，与上游一致），等待 PoW 求解');
     else warn('Cap 验证按钮未就绪或未出现（最后状态 ' + lastCapState + '）');
 
-    let last = '';
-    let lastCapLog = 0;
-    for (let i = 0; i < 60; i++) {
-      await sleep(2000);
-      if (i % 5 === 4) {
-        const cs = await page.evaluate(inPageCapState).catch(() => null);
-        if (cs) info('Cap 进度：data-state=' + cs.state + ' trigger=' + (cs.trigger || '-') + ' token长度=' + (cs.tokenLen || 0) + ' 已等 ' + ((i + 1) * 2) + 's');
+    const seenToasts = [];
+    let redeemOkAt = 0;
+    let redeem403At = 0;
+    const deadline = Date.now() + 90000;
+    let poll = 0;
+    while (Date.now() < deadline) {
+      await sleep(500);
+      poll++;
+      for (const ev of capEvents) {
+        if (/redeem HTTP 2/.test(ev) && !redeemOkAt) redeemOkAt = Date.now();
+        if (/redeem HTTP 403/.test(ev) && !redeem403At) redeem403At = Date.now();
       }
       const resp = submitResps[submitResps.length - 1];
       if (resp) {
@@ -513,28 +613,79 @@ async function browserSignin() {
           return { done: false, reason: '签到接口 HTTP ' + resp.status + '：' + resp.body.slice(0, 160), points: await page.evaluate(inPagePoints) };
         }
       }
-      const modal = await page.evaluate(inPageModalText);
-      if (modal && modal !== last) { dbg('弹窗：' + modal.slice(0, 90)); last = modal; }
-      const st2 = await page.evaluate(inPageCardState);
-      if (st2.found && st2.kind === 'done') {
-        return { done: true, modal: 'badge 已变完成态 [' + st2.badge + ']', points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+      const snap = await page.evaluate(function () {
+        const out = { badge: '', title: '', status: '', toast: '' };
+        const b = document.querySelector('button.daily-check-in-task .badge');
+        if (b) out.badge = (b.innerText || '').trim();
+        const t = document.querySelector('.daily-check-in__title');
+        if (t) out.title = (t.innerText || '').trim();
+        const st = document.querySelector('.daily-check-in__status');
+        if (st) out.status = (st.innerText || '').trim();
+        const ts = [];
+        document.querySelectorAll('.toast-body,.toast,.alert,.b-toast,.notification,.el-message,[role="alert"],.swal2-html-container')
+          .forEach(function (n) { const x = (n.innerText || '').trim(); if (x) ts.push(x); });
+        out.toast = ts.join(' | ');
+        return out;
+      }).catch(() => null);
+      if (snap) {
+        for (const piece of String(snap.toast || '').split(' | ')) {
+          const t = piece.trim();
+          if (t && seenToasts.indexOf(t) < 0) { seenToasts.push(t); info('页面提示：' + t); }
+        }
+        const toastText = seenToasts.join(' ');
+        if (/签到成功|领取成功/.test(toastText)) {
+          return { done: true, modal: toastText.slice(0, 120), points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+        }
+        if (/今日已签到|今天已签到|已签到过|已经领取过了|已被领取/.test(toastText)) {
+          return { done: true, already: true, modal: toastText.slice(0, 120), points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+        }
+        if (/绑定|实名/.test(snap.title)) {
+          return { done: false, blocked: true, reason: '弹窗标题「' + snap.title + '」，需手动完成前置条件', points: await page.evaluate(inPagePoints) };
+        }
+        if (/已完成|已签到|已领取/.test(snap.badge)) {
+          return { done: true, modal: 'badge 已变完成态 [' + snap.badge + ']', points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+        }
+        if (/已领取/.test(snap.status)) {
+          return { done: true, modal: '弹窗状态 [' + snap.status + ']', points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+        }
       }
-      if (/签到成功|领取成功/.test(modal)) {
-        return { done: true, modal: modal, points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+      if (poll % 20 === 0) {
+        const cs = await page.evaluate(inPageCapState).catch(() => null);
+        if (cs) info('Cap 进度：data-state=' + cs.state + ' trigger=' + (cs.trigger || '-') + ' token长度=' + (cs.tokenLen || 0) + ' 已等 ' + Math.round(poll / 2) + 's');
+        if (cs && cs.state === 'error') {
+          return { done: false, retryable: true, reason: 'Cap 组件返回 error 状态', points: await page.evaluate(inPagePoints) };
+        }
+        if (cs && cs.state !== 'verifying' && cs.state !== 'done' && cs.state !== 'no-widget' && cs.trigger === 'ready' && capClicks < 2 && !redeemOkAt) {
+          const clicked = await page.evaluate(function () {
+            const w = document.querySelector('cap-widget');
+            if (!w || !w.shadowRoot) return 'no-widget';
+            const c = w.shadowRoot.querySelector('.captcha');
+            const st = c ? c.getAttribute('data-state') : '';
+            if (st === 'verifying' || st === 'done') return st;
+            const t = w.shadowRoot.querySelector('.captcha-trigger');
+            if (!t || t.hasAttribute('disabled')) return 'disabled';
+            t.click();
+            return 'clicked';
+          }).catch(() => 'eval-fail');
+          if (clicked === 'clicked') { capClicks++; info('检测到迟到/未求解的 Cap 组件，补点击（第 ' + capClicks + ' 次）'); }
+        }
       }
-      if (/今日已签到|今天已签到|已签到过/.test(modal)) {
-        return { done: true, already: true, modal: modal, points: await page.evaluate(inPagePoints), submitBodies: submitBodies };
+      if (redeem403At && !submitResps.length && Date.now() - redeem403At > 15000) {
+        info('Cap 网络事件：' + capEvents.join(' → '));
+        return { done: false, retryable: true, reason: 'Cap redeem 被拒（HTTP 403）且签到接口未发出，整流程重试一次', points: await page.evaluate(inPagePoints) };
       }
-      if (/失败|出错|错误|异常|请重试|过于频繁|需绑定|实名/.test(modal)) {
-        return { done: false, reason: 'UI 提示：' + modal.slice(0, 120), points: await page.evaluate(inPagePoints) };
+      if (redeemOkAt && !submitResps.length && Date.now() - redeemOkAt > 25000) {
+        info('Cap 网络事件：' + capEvents.join(' → '));
+        return { done: false, retryable: true, reason: 'Cap redeem 已成功但签到接口 25 秒未发出（前端未接住 token），整流程重试一次', points: await page.evaluate(inPagePoints) };
       }
     }
     const stEnd = await page.evaluate(inPageCardState);
     const csEnd = await page.evaluate(inPageCapState).catch(() => null);
     if (csEnd) info('Cap 最终状态：data-state=' + csEnd.state + ' trigger=' + (csEnd.trigger || '-') + ' token长度=' + (csEnd.tokenLen || 0));
     info('Cap 网络事件：' + (capEvents.length ? capEvents.join(' → ') : '无（challenge 都没发出去）'));
+    if (seenToasts.length) info('轮询期间页面提示：' + seenToasts.join(' | '));
     info('页面按钮一览：' + ((stEnd.pageBtns || []).join('、')));
-    return { done: false, reason: '等待签到结果超时且无成功证据（badge=[' + (stEnd.badge || '') + ']），不判定成功', points: await page.evaluate(inPagePoints) };
+    return { done: false, retryable: true, reason: '等待签到结果超时且无成功证据（badge=[' + (stEnd.badge || '') + ']），不判定成功', points: await page.evaluate(inPagePoints) };
   } finally {
     try { page.off('request', onReq); } catch (e) { }
   }
@@ -592,7 +743,12 @@ async function runAccount(acc, idx) {
   }
 
   info('进入签到流程（Cap.js 人机验证自动完成）');
-  const res = await browserSignin();
+  let res = await browserSignin();
+  if (!res.done && res.retryable) {
+    warn('首轮未确认成功（' + (res.reason || '') + '），5 秒后整流程重试一次');
+    await sleep(5000);
+    res = await browserSignin();
+  }
   dbg('UI 结果：' + JSON.stringify({ done: res.done, already: !!res.already, points: res.points, reason: res.reason }));
   if (res.submitBodies && res.submitBodies.length) dbg('提交体：' + res.submitBodies[0].slice(0, 240));
 
@@ -618,7 +774,7 @@ async function runAccount(acc, idx) {
 
 async function main() {
   log(C.b + '════════════════════════════════════════' + C.x);
-  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v3.3' + C.x);
+  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v4.0' + C.x);
   log(C.b + '════════════════════════════════════════' + C.x);
   const accounts = parseAccounts();
   if (!accounts.length) { err('未配置 rainyun_account，格式：手机号#密码'); process.exit(1); }
