@@ -490,8 +490,13 @@ async function browserSignin() {
   try {
     let onReward = false;
     for (let i = 0; i < 3 && !onReward; i++) {
-      await page.goto(ORIGIN + '/account/reward/earn', { waitUntil: 'networkidle2', timeout: 60000 });
-      await sleep(5000 + i * 2000);
+      try {
+        await page.goto(ORIGIN + '/account/reward/earn', { waitUntil: 'domcontentloaded', timeout: 45000 });
+      } catch (e) {
+        warn('积分页导航未完全加载（' + String(e.message || e).slice(0, 80) + '），检查页面是否已可用');
+      }
+      await page.waitForSelector('button.daily-check-in-task', { timeout: 30000 }).catch(() => null);
+      await sleep(3000 + i * 2000);
       const pth = await page.evaluate(function () { return location.pathname + location.hash; });
       dbg('积分页路径：' + pth);
       if (/auth\/login/.test(pth)) {
@@ -774,7 +779,7 @@ async function runAccount(acc, idx) {
 
 async function main() {
   log(C.b + '════════════════════════════════════════' + C.x);
-  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v4.0' + C.x);
+  log(C.b + '   🌈  雨云 · 每日签到（Cap.js 版） v4.1' + C.x);
   log(C.b + '════════════════════════════════════════' + C.x);
   const accounts = parseAccounts();
   if (!accounts.length) { err('未配置 rainyun_account，格式：手机号#密码'); process.exit(1); }
