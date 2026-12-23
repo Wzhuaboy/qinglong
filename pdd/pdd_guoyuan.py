@@ -142,7 +142,7 @@ def get_mission_list(pdduid, cookie_str, tubetoken):
             if not reward_amount:
                 for ri in reward_info:
                     reward_amount = ri.get('min_reward_amount', 0)
-                    reward_type = 'T' + str(ri.get('reward_type', '?'))
+                    reward_type = f'T{ri.get("reward_type", "?")}'
                     break
             tasks.append({'activity_id': act_id, 'mission_id': mission_id, 'type': m.get('type'), 'unified_status': m.get('unified_status'), 'is_draw': m.get('is_draw', False), 'is_open': m.get('is_open', False), 'finished_count': m.get('finished_count', 0), 'max_count': m.get('max_count', 0), 'reward_amount': reward_amount, 'reward_type': reward_type})
     can_claim = [t for t in tasks if not t['is_draw'] and t['is_open'] and (t['finished_count'] >= 1)]
@@ -155,7 +155,7 @@ def get_mission_list(pdduid, cookie_str, tubetoken):
                 flag = ' [可领]'
             elif not t['is_draw'] and (not t['is_open']) and (t['finished_count'] >= 1):
                 flag = ' [需接]'
-            log(f'    act={t['activity_id']} id={t['mission_id']} draw={t['is_draw']} open={t['is_open']} done={t['finished_count']}/{t['max_count']} +{t['reward_amount']}{t['reward_type']}{flag}')
+            log(f'    act={t["activity_id"]} id={t["mission_id"]} draw={t["is_draw"]} open={t["is_open"]} done={t["finished_count"]}/{t["max_count"]} +{t["reward_amount"]}{t["reward_type"]}{flag}')
     return (can_claim, need_accept)
 
 def accept_mission(pdduid, cookie_str, tubetoken, activity_id, mission_id):
@@ -168,7 +168,7 @@ def accept_mission(pdduid, cookie_str, tubetoken, activity_id, mission_id):
     if result.get('success'):
         log(f'  [任务] 接受成功 act={activity_id} id={mission_id}')
         return True
-    log(f'  [任务] 接受失败 act={activity_id} id={mission_id}: {result.get('error_msg', '')}')
+    log(f'  [任务] 接受失败 act={activity_id} id={mission_id}: {result.get("error_msg", '')}')
     return False
 
 def claim_mission(pdduid, cookie_str, tubetoken, activity_id, mission_id):
@@ -182,7 +182,7 @@ def claim_mission(pdduid, cookie_str, tubetoken, activity_id, mission_id):
         reward = result.get('water', result.get('reward_amount', 0))
         log(f'  [任务] 领取成功 act={activity_id} id={mission_id}: +{reward}水滴')
         return True
-    log(f'  [任务] 领取失败 act={activity_id} id={mission_id}: {result.get('error_msg', '')}')
+    log(f'  [任务] 领取失败 act={activity_id} id={mission_id}: {result.get("error_msg", '')}')
     return False
 
 def daily_checkin(pdduid, cookie_str, tubetoken):
@@ -215,7 +215,7 @@ def get_friend_list(pdduid, cookie_str, tubetoken):
             can_steal.append({'uid': f.get('uid'), 'nickname': f.get('nickname', '未知'), 'amount': f.get('amount', 0)})
     log(f'  [偷水] 可偷好友: {len(can_steal)} 人')
     for f in can_steal:
-        log(f'    uid={f['uid']} {f['nickname']} 水量={f['amount']}')
+        log(f'    uid={f["uid"]} {f["nickname"]} 水量={f["amount"]}')
     return can_steal
 
 def get_steal_chances(pdduid, cookie_str, tubetoken):
