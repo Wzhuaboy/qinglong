@@ -100,7 +100,7 @@ ANTI_UA = ("Mozilla/5.0 (Linux; Android 10; MI 8 UD Build/QKQ1.190828.002; wv) "
 UA = os.environ.get("PDD_UA", "").strip() or ANTI_UA
 # ===== 环境变量 =====
 OPENID_RAW = os.environ.get("PDD_OPENID", "").strip()
-YYB_GO_URL = os.environ.get("YYB_GO_URL", "").strip().rstrip("/")
+YYB_GO_URL = (os.environ.get("YYB_GO_URL", "").strip() or "http://127.0.0.1:8000").rstrip("/")
 COOKIE_STR = os.environ.get("PDD_COOKIE", "").strip()
 # ===== 工具函数 =====
 def log(msg):
