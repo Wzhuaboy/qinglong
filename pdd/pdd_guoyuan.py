@@ -147,6 +147,8 @@ def get_mission_list(pdduid, cookie_str, tubetoken):
             tasks.append({'activity_id': act_id, 'mission_id': mission_id, 'type': m.get('type'), 'unified_status': m.get('unified_status'), 'is_draw': m.get('is_draw', False), 'is_open': m.get('is_open', False), 'finished_count': m.get('finished_count', 0), 'max_count': m.get('max_count', 0), 'reward_amount': reward_amount, 'reward_type': reward_type})
     can_claim = [t for t in tasks if not t['is_draw'] and t['is_open'] and (t['finished_count'] >= 1)]
     need_accept = [t for t in tasks if not t['is_draw'] and (not t['is_open']) and (t['finished_count'] >= 1)]
+    if not tasks:
+        log(f'  [任务] 任务列表为空, 接口返回字段: {list(result.keys())} error_msg={result.get("error_msg", "")}')
     if tasks:
         log(f'  [任务] 共{len(tasks)}个, 可领取: {len(can_claim)}, 需接受: {len(need_accept)}')
         for t in tasks:
@@ -256,7 +258,10 @@ def steal_from_friends(pdduid, cookie_str, tubetoken):
         return
     total_stolen = 0
     steal_count = 0
-    max_steals = min(rest_chance, len(all_targets)) if rest_chance > 0 else len(all_targets)
+    if rest_chance <= 0:
+        log(f'  [偷水] 今日偷水次数已用完, 跳过')
+        return
+    max_steals = min(rest_chance, len(all_targets))
     log(f'  [偷水] 开始偷水, 最多 {max_steals} 次...')
     for target_uid, nickname, water in all_targets[:max_steals]:
         if water <= 0:
