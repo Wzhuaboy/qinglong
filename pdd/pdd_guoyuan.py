@@ -168,7 +168,7 @@ def accept_mission(pdduid, cookie_str, tubetoken, activity_id, mission_id):
     if result.get('success'):
         log(f'  [任务] 接受成功 act={activity_id} id={mission_id}')
         return True
-    log(f'  [任务] 接受失败 act={activity_id} id={mission_id}: {result.get("error_msg", '')}')
+    log(f'  [任务] 接受失败 act={activity_id} id={mission_id}: {result.get("error_msg", "")}')
     return False
 
 def claim_mission(pdduid, cookie_str, tubetoken, activity_id, mission_id):
@@ -182,7 +182,7 @@ def claim_mission(pdduid, cookie_str, tubetoken, activity_id, mission_id):
         reward = result.get('water', result.get('reward_amount', 0))
         log(f'  [任务] 领取成功 act={activity_id} id={mission_id}: +{reward}水滴')
         return True
-    log(f'  [任务] 领取失败 act={activity_id} id={mission_id}: {result.get("error_msg", '')}')
+    log(f'  [任务] 领取失败 act={activity_id} id={mission_id}: {result.get("error_msg", "")}')
     return False
 
 def daily_checkin(pdduid, cookie_str, tubetoken):
