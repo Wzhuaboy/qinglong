@@ -51,6 +51,179 @@ def make_session():
     s.headers.update({'User-Agent': UA})
     return s
 
+_ANTI_TOKEN_JS = r'''
+﻿// PDD anti-token 生成器 - Node.js
+// 供 Python subprocess 调用: node anti_token.js
+
+const https = require('https');
+const util = require('util');
+
+const SDK_URL = 'https://static.pddpic.com/assets/js/risk_control_anti_dac600d707bbff03e560.js';
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36';
+
+async function downloadSDK() {
+    return new Promise((resolve, reject) => {
+        https.get(SDK_URL, { rejectUnauthorized: false, timeout: 30000 }, (res) => {
+            let data = '';
+            res.on('data', chunk => data += chunk);
+            res.on('end', () => resolve(data));
+        }).on('error', reject);
+    });
+}
+
+async function generateAntiToken() {
+    const sdkCode = await downloadSDK();
+
+    // Fake browser environment (minimal)
+    const win = {
+        webpackChunkmobile_cartoon_activity: [],
+        navigator: {
+            userAgent: USER_AGENT, platform: 'Win32', language: 'zh-CN',
+            languages: ['zh-CN', 'zh'], cookieEnabled: true,
+            hardwareConcurrency: 8, maxTouchPoints: 0,
+            vendor: 'Google Inc.', appVersion: '5.0',
+            appName: 'Netscape', onLine: true,
+            plugins: { length: 3 }, mimeTypes: { length: 2 },
+            connection: null, getBattery: null, sendBeacon: () => true,
+        },
+        document: {
+            cookie: '', referrer: '', title: 'test', domain: 'mobile.pinduoduo.com',
+            readyState: 'complete', visibilityState: 'visible', hidden: false,
+            createElement: (tag) => ({ style: {}, setAttribute: () => {}, getAttribute: () => null, addEventListener: () => {}, removeEventListener: () => {}, appendChild: () => {}, removeChild: () => {}, getContext: () => null, tagName: (tag || '').toUpperCase() }),
+            getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+            getElementsByTagName: () => [], addEventListener: () => {}, removeEventListener: () => {},
+            createEvent: () => ({ initEvent: () => {} }),
+            body: { appendChild: () => {}, removeChild: () => {}, style: {}, scrollTop: 0, scrollLeft: 0, clientWidth: 1920, clientHeight: 1080 },
+            head: { appendChild: () => {}, removeChild: () => {} },
+            documentElement: { scrollTop: 0, scrollLeft: 0, clientWidth: 1920, clientHeight: 1080, style: {} },
+        },
+        location: { href: 'https://mobile.pinduoduo.com/garden_index_lz_0.html', hostname: 'mobile.pinduoduo.com', protocol: 'https:', pathname: '/garden_index_lz_0.html', search: '', hash: '', host: 'mobile.pinduoduo.com', origin: 'https://mobile.pinduoduo.com' },
+        screen: { width: 1920, height: 1080, colorDepth: 24, availWidth: 1920, availHeight: 1040 },
+        performance: { now: () => Date.now() - 1000, timing: { navigationStart: Date.now() - 3000 }, getEntriesByType: () => [], mark: () => {}, measure: () => {} },
+        history: { length: 3, state: null, pushState: () => {}, replaceState: () => {} },
+        innerWidth: 1920, innerHeight: 1080, outerWidth: 1920, outerHeight: 1080,
+        devicePixelRatio: 1, pageXOffset: 0, pageYOffset: 0, scrollX: 0, scrollY: 0,
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {}, length: 0, key: () => null },
+        sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {}, length: 0, key: () => null },
+        crypto: { getRandomValues: (arr) => { for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256); return arr; }, subtle: null },
+        addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => true,
+        setTimeout, clearTimeout, setInterval, clearInterval,
+        Promise, JSON, Math, Date, Array, Object, String, Number, Boolean, RegExp, Error,
+        Uint8Array, Uint16Array, Int32Array, ArrayBuffer, DataView, Function,
+        Map, Set, WeakMap, WeakSet, Symbol,
+        Element: function Element() {}, HTMLElement: function HTMLElement() {}, Node: function Node() {},
+        Event: function Event() {}, EventTarget: function EventTarget() {}, HTMLCanvasElement: function HTMLCanvasElement() {},
+        TextEncoder: util.TextEncoder, TextDecoder: util.TextDecoder,
+        encodeURIComponent, decodeURIComponent, encodeURI, decodeURI,
+        parseInt, parseFloat, isNaN, isFinite, console,
+        MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+        IntersectionObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+        URL: typeof URL !== 'undefined' ? URL : function (u) { this.href = u; },
+        Blob: typeof Blob !== 'undefined' ? Blob : function () {},
+        FormData: function () { this.append = () => {}; },
+    };
+    win.self = win;
+    win.window = win;
+    win.top = win;
+    win.parent = win;
+
+    global.self = win;
+    global.window = win;
+    global.document = win.document;
+    global.location = win.location;
+    global.screen = win.screen;
+    global.performance = win.performance;
+    global.localStorage = win.localStorage;
+    global.sessionStorage = win.sessionStorage;
+    global.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
+    global.XMLHttpRequest = function () { this.open = () => {}; this.send = () => {}; };
+    global.MutationObserver = win.MutationObserver;
+    global.TextEncoder = win.TextEncoder;
+    global.TextDecoder = win.TextDecoder;
+    global.Element = win.Element;
+    global.HTMLElement = win.HTMLElement;
+    global.Node = win.Node;
+    global.Event = win.Event;
+    global.EventTarget = win.EventTarget;
+    global.HTMLCanvasElement = win.HTMLCanvasElement;
+
+    // Execute SDK
+    eval(sdkCode);
+
+    const chunks = win.webpackChunkmobile_cartoon_activity;
+    if (!chunks || !chunks.length) {
+        throw new Error('SDK chunks not loaded');
+    }
+
+    const [, modules] = chunks[0];
+    const cache = {};
+    function req(id) {
+        if (cache[id]) return cache[id].exports;
+        const m = { i: id, l: false, exports: {} };
+        cache[id] = m;
+        if (modules[id]) { modules[id].call(m.exports, m, m.exports, req); m.l = true; }
+        return m.exports;
+    }
+    req.r = (e) => { Object.defineProperty(e, '__esModule', { value: true }); };
+    req.d = (e, n, g) => { if (!Object.prototype.hasOwnProperty.call(e, n)) Object.defineProperty(e, n, { enumerable: true, get: g }); };
+    req.o = (o, p) => Object.prototype.hasOwnProperty.call(o, p);
+    req.n = (m) => { const g = m && m.__esModule ? () => m.default : () => m; req.d(g, 'a', g); return g; };
+    req.p = '';
+
+    const sdk = req(96636);
+    const SDKClass = sdk.default;
+    const instance = new SDKClass({ serverTime: Date.now(), _2827c887a48a351a: false });
+
+    const token = await instance.messagePackSync({
+        touchEventData: true, clickEventData: true, focusblurEventData: true,
+        changeEventData: true, locationInfo: true, referrer: true,
+        browserSize: true, browserInfo: true, token: true, fingerprint: true
+    });
+
+    console.log(token);
+}
+
+generateAntiToken().catch(e => { console.error(e.message); process.exit(1); });
+
+'''
+def generate_anti_content():
+    """调用 Node.js 生成 PDD anti_content token (JS 代码内嵌，无需外部文件)"""
+    import tempfile
+    try:
+        # 写入临时 JS 文件
+        tmp = tempfile.NamedTemporaryFile(
+            mode="w", suffix=".js", delete=False, encoding="utf-8"
+        )
+        tmp.write(_ANTI_TOKEN_JS)
+        tmp.close()
+
+        log("  [AntiToken] 正在生成...")
+        result = subprocess.run(
+            ["node", tmp.name],
+            capture_output=True, text=True, timeout=30
+        )
+        os.unlink(tmp.name)  # 立即删除临时文件
+
+        if result.returncode == 0:
+            token = result.stdout.strip()
+            if token and len(token) > 50:
+                log("  [AntiToken] 生成成功")
+                return token
+            else:
+                log(f"  [AntiToken] 输出异常: {result.stdout[:100]}")
+                return None
+        else:
+            log(f"  [AntiToken] Node.js 错误: {result.stderr[:200]}")
+            return None
+    except FileNotFoundError:
+        log("[AntiToken] Node.js 未安装，将尝试无 anti_content 登录")
+        return None
+    except subprocess.TimeoutExpired:
+        log("[AntiToken] 生成超时")
+        return None
+    except Exception as e:
+        log(f"[AntiToken] 异常: {e}")
+        return None
 def make_manor_headers(pdduid, cookie_str):
     headers = {'User-Agent': UA, 'Accept': 'application/json, text/plain, */*', 'Content-Type': 'application/json;charset=UTF-8', 'Origin': 'https://mobile.yangkeduo.com', 'Referer': 'https://mobile.yangkeduo.com/garden_index_lz_0.html'}
     cookies = cookie_str_to_dict(cookie_str)
@@ -119,6 +292,9 @@ def get_mission_list(pdduid, cookie_str, tubetoken):
         body['request_params']['act201015EntryInfo'][str(i)] = {'needRefresh': True}
         body['request_params']['act201036EntryInfo'][str(i)] = {'needRefresh': True}
     headers, cookies = make_manor_headers(pdduid, cookie_str)
+    anti = generate_anti_content()
+    if anti:
+        headers['anti-content'] = anti
     s = make_session()
     r = s.post(f'{url}?pdduid={pdduid}', headers=headers, cookies=cookies, json=body, timeout=15)
     result = r.json()
@@ -164,6 +340,9 @@ def accept_mission(pdduid, cookie_str, tubetoken, activity_id, mission_id):
     url = f'{MANOR_BASE}/manor/mission/accept'
     body = {'mission_id': mission_id, 'activity_id': activity_id, 'tubetoken': tubetoken, 'fun_pl': 2}
     headers, cookies = make_manor_headers(pdduid, cookie_str)
+    anti = generate_anti_content()
+    if anti:
+        headers['anti-content'] = anti
     s = make_session()
     r = s.post(f'{url}?pdduid={pdduid}', headers=headers, cookies=cookies, json=body, timeout=15)
     result = r.json()
@@ -177,6 +356,9 @@ def claim_mission(pdduid, cookie_str, tubetoken, activity_id, mission_id):
     url = f'{MANOR_BASE}/manor/mission/draw'
     body = {'mission_id': mission_id, 'activity_id': activity_id, 'tubetoken': tubetoken, 'fun_pl': 2}
     headers, cookies = make_manor_headers(pdduid, cookie_str)
+    anti = generate_anti_content()
+    if anti:
+        headers['anti-content'] = anti
     s = make_session()
     r = s.post(f'{url}?pdduid={pdduid}', headers=headers, cookies=cookies, json=body, timeout=15)
     result = r.json()
