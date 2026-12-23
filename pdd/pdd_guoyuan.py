@@ -142,7 +142,7 @@ def get_mission_list(pdduid, cookie_str, tubetoken):
             if not reward_amount:
                 for ri in reward_info:
                     reward_amount = ri.get('min_reward_amount', 0)
-                    reward_type = f'T{ri.get('reward_type', '?')}'
+                    reward_type = 'T' + str(ri.get('reward_type', '?'))
                     break
             tasks.append({'activity_id': act_id, 'mission_id': mission_id, 'type': m.get('type'), 'unified_status': m.get('unified_status'), 'is_draw': m.get('is_draw', False), 'is_open': m.get('is_open', False), 'finished_count': m.get('finished_count', 0), 'max_count': m.get('max_count', 0), 'reward_amount': reward_amount, 'reward_type': reward_type})
     can_claim = [t for t in tasks if not t['is_draw'] and t['is_open'] and (t['finished_count'] >= 1)]
