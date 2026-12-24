@@ -1255,7 +1255,7 @@ def get_mission_list(pdduid, cookie_str, tubetoken):
             _vt_cache_save(pdduid, vt, src)
             break
         if code == "10018":
-            log(f"  [任务] token 来源({src}) 被风控拒绝，换下一个候选")
+            log(f"  [任务] token 来源({src}) 被风控拒绝，换下一个候选 anti长度={len(_ANTI_CACHE.get('token') or '')} 响应={str(result)[:200]}")
         result = {}
 
     if not result:
