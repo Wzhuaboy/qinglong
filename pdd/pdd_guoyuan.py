@@ -1743,7 +1743,7 @@ def main():
         log("[错误] 当前脚本文件不完整，缺少函数: " + ", ".join(missing_functions))
         log("[错误] 请部署完整脚本文件")
         return
-    if COOKIE_STR:
+    if COOKIE_STR and not OPENID_RAW:
         cookie_list = parse_cookies(COOKIE_STR)
         if not cookie_list:
             log("[错误] PDD_COOKIE解析为空！")
