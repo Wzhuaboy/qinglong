@@ -1659,7 +1659,7 @@ def process_account(openid, idx, total):
     """处理单个账号: 登录获取Cookie -> 执行果园任务"""
     log(f"\n{'='*48}")
     log(f"账号 [{idx}/{total}] openId={mask(openid)}")
-    cookie_str = cached_cookie(openid)
+    cookie_str = ""  # 每次应用宝完整登录，缓存cookie会让任务风控
     pdduid = ""
     if cookie_str:
         pdduid = extract_uid(cookie_str)
