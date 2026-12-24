@@ -547,7 +547,6 @@ def pdd_code_login(openid):
     if not verify_auth_token:
         log(f"  [2/6] /login 未返回verify_auth_token")
         log(f"       error_code={error_code}, msg={result.get('error_msg', '')}")
-        log(f"       完整响应: {json.dumps(result, ensure_ascii=False)[:500]}")
         # 尝试直接提取 uid/access_token (error_code=0 可能表示直接成功)
         direct_uid = result.get("uid") or result.get("user_id") or result.get("data", {}).get("uid")
         direct_token = result.get("access_token") or result.get("data", {}).get("access_token")
@@ -706,7 +705,6 @@ def pdd_code_login(openid):
             return cookie_str, str(uid), uin
         log(f"  [3/6] 第二轮 /login 未返回verify_auth_token 且无直接登录数据")
         log(f"       error_code={error_code2}, msg={result2.get('error_msg', '')}")
-        log(f"       完整响应: {json.dumps(result2, ensure_ascii=False)[:300]}")
         return None
     verify_auth_token = verify_auth_token2
     log(f"  [3/6] 第二轮token: {mask(verify_auth_token)}")
