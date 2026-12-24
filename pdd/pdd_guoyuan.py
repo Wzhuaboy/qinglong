@@ -1689,8 +1689,7 @@ def process_account(openid, idx, total):
     log(f"UID: {pdduid}")
     # verifyauthtoken：内存 → 磁盘缓存 → YYB 现取（三步走，都不用手动抓包）
     # 磁盘缓存在 get_verify_token 里已自动查过，这里只处理「还是没有」的情况。
-    need_vt = (not get_verify_token(pdduid)) or \
-        os.environ.get("PDD_TOKEN_RELOGIN", "0") == "1"
+    need_vt = False  # 现取token会二次登录顶掉cookie
     if need_vt and YYB_GO_URL and not VERIFY_TOKEN:
         log("  [风控] 没有可用的 verifyauthtoken，走 YYB 现取一个（不覆盖 Cookie）")
         tok, _u = "", ""
