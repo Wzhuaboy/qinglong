@@ -723,7 +723,7 @@ def pdd_code_login(openid):
     # 为 verify/login 重新生成 anti_content
     anti_content2 = generate_anti_content()
     verify_body = {
-        "has_auth": False,
+        "has_auth": True,
         "support_enhance_type": 3,
         "verify_auth_token": verify_auth_token,
         "xcx_version": PDD_XCX_VERSION
