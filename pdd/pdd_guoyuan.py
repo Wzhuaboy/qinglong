@@ -723,7 +723,7 @@ def pdd_code_login(openid):
     # 为 verify/login 重新生成 anti_content
     anti_content2 = generate_anti_content()
     verify_body = {
-        "has_auth": True,
+        "has_auth": False,
         "support_enhance_type": 3,
         "verify_auth_token": verify_auth_token,
         "xcx_version": PDD_XCX_VERSION
@@ -1763,13 +1763,19 @@ def main():
     if not openids:
         log("[错误] 未配置 PDD_OPENID")
         return
-    log(f"共 {len(openids)} 个账号")
+    log(f"共 {len(openids)} 个应用宝账号")
     for i, oid in enumerate(openids, 1):
         try:
             process_account(oid, i, len(openids))
         except Exception as e:
             log(f"[账号异常] {e}")
             traceback.print_exc()
+    if COOKIE_STR:
+        for i, ck in enumerate(parse_cookies(COOKIE_STR), 1):
+            try:
+                single_cookie_run(ck, i, len(parse_cookies(COOKIE_STR)))
+            except Exception as e:
+                log(f"[Cookie账号异常] {e}")
     log("\n" + "=" * 48)
     log("全部账号处理完毕")
 if __name__ == "__main__":
