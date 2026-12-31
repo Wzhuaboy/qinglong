@@ -24,12 +24,18 @@ import sys
 # ║  全部来自抓包；缺一字段就会 -147 验签错误。                           ║
 # ║  token/tk 是登录态（会过期），其余是设备态（一般不用动）。             ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
-TOKEN = os.environ.get("QK_TOKEN", "")
-TK = os.environ.get("QK_TK", "")
-TUID = os.environ.get("QK_TUID", "")
-UUID = os.environ.get("QK_UUID", "")
-DISTINCT_ID = os.environ.get("QK_DISTINCT_ID", "")
-OAID = os.environ.get("QK_OAID", "")
+# 青龙「配置文件」config.sh 里加一行即可（抓包脚本会生成整行，复制粘贴）：
+# export QK_ACCOUNT='token|tk|tuid|uuid|distinct_id|oaid'
+_acct = (os.environ.get("QK_ACCOUNT", "").strip().split("|") + [""] * 6)[:6]
+TOKEN = _acct[0] or os.environ.get("QK_TOKEN", "")
+TK = _acct[1] or os.environ.get("QK_TK", "")
+TUID = _acct[2] or os.environ.get("QK_TUID", "")
+UUID = _acct[3] or os.environ.get("QK_UUID", "")
+DISTINCT_ID = _acct[4] or os.environ.get("QK_DISTINCT_ID", "")
+OAID = _acct[5] or os.environ.get("QK_OAID", "")
+if not TOKEN:
+    print("未配置 QK_ACCOUNT：青龙面板「配置文件」config.sh 加一行 export QK_ACCOUNT='token|tk|tuid|uuid|distinct_id|oaid'（用 qtt_capture.js 抓包生成）")
+    sys.exit(1)
 DTU = "027"
 ROM = "vivo"
 OS_VERSION = "17"
